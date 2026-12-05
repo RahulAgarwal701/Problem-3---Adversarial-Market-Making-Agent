@@ -1,0 +1,52 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.11.32"
+
+jobs:
+  quality:
+    name: lint, types, tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Install Python 3.11
+        run: uv python install 3.11
+      - name: Lockfile is current
+        run: make lock-check
+      - name: Sync locked environment
+        run: uv sync --locked
+      - name: Lint and type-check
+        run: make lint
+      - name: Tests with coverage
+        run: make test
+
+  end-to-end:
+    name: make run under 3 minutes
+    needs: quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Build and run end-to-end (hard 180 s budget)
+        run: timeout 180 make run
+      - name: Run is deterministic
+        run: |
+          cp out/run_manifest.json /tmp/first.json
+          make run
+          cmp /tmp/first.json out/run_manifest.json

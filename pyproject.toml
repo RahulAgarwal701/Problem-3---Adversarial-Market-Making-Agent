@@ -1,0 +1,106 @@
+[project]
+name = "yubi-mm"
+version = "0.1.0"
+description = "Problem 3: adversarial market-making agent resilient to adverse selection and toxic flow"
+readme = "README.md"
+requires-python = "==3.11.*"
+authors = [{ name = "Rahul Agarwal" }]
+# Direct runtime dependencies are pinned exactly; transitive pins live in uv.lock.
+dependencies = [
+    "pydantic==2.13.5",
+]
+
+[project.scripts]
+mm = "mm.cli:main"
+
+[dependency-groups]
+dev = [
+    "hypothesis==6.152.9",
+    "mypy==2.3.1",
+    "pre-commit==4.7.0",
+    "pytest==9.1.1",
+    "pytest-cov==7.1.0",
+    "ruff==0.16.9",
+]
+
+[build-system]
+requires = ["uv_build==0.11.32"]
+build-backend = "uv_build"
+
+[tool.uv]
+required-version = "==0.11.32"
+default-groups = ["dev"]
+
+[tool.uv.build-backend]
+module-name = "mm"
+module-root = "src"
+
+# ---------------------------------------------------------------- ruff
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F",   # pycodestyle, pyflakes
+    "I",             # isort
+    "B",             # bugbear
+    "UP",            # pyupgrade
+    "SIM",           # simplify
+    "N",             # naming
+    "ANN",           # annotations
+    "RUF",           # ruff-specific
+    "PT",            # pytest style
+    "PL",            # pylint (incl. PLR2004 magic numbers: "no hardcoded parameters")
+]
+ignore = [
+    "PLR0913",  # dataclass/config constructors legitimately take many fields
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["PLR2004", "ANN401"]
+
+# ---------------------------------------------------------------- mypy
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+mypy_path = "src"
+files = ["src", "tests"]
+plugins = ["pydantic.mypy"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+# ---------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+minversion = "9.0"
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
+xfail_strict = true
+filterwarnings = ["error"]
+markers = [
+    "property: randomized property tests (seeded, deterministic)",
+    "invariant: system invariants from docs/DESIGN.md section 6",
+    "adversarial: adversary scenarios",
+    "stress: long-running load tests (excluded from `make test`)",
+]
+
+# ---------------------------------------------------------------- coverage
+[tool.coverage.run]
+branch = true
+source = ["mm"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "class .*\\(Protocol\\):",
+    "@overload",
+    "raise NotImplementedError",
+]

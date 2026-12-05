@@ -1,0 +1,304 @@
+"""Typed configuration schema (pydantic v2).
+
+Every tunable lives here and has **no default**: a value missing from the TOML is an error, so
+no parameter can silently fall back to a number hidden in code. Models are frozen, reject
+unknown keys and use strict typing (a string is never coerced into a number).
+"""
+
+from itertools import pairwise
+from typing import Annotated, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+PosInt = Annotated[int, Field(gt=0)]
+NonNegInt = Annotated[int, Field(ge=0)]
+PosFloat = Annotated[float, Field(gt=0)]
+NonNegFloat = Annotated[float, Field(ge=0)]
+UnitInterval = Annotated[float, Field(ge=0, le=1)]
+NonEmptyStr = Annotated[str, Field(min_length=1)]
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+
+# ---------------------------------------------------------------- run / instrument / fees
+
+
+class RunConfig(_Model):
+    seed: NonNegInt
+    duration_s: PosFloat
+    out_dir: NonEmptyStr
+
+
+class InstrumentConfig(_Model):
+    symbol: NonEmptyStr
+    tick_size_display: NonEmptyStr
+    lot_size: PosInt
+    cash_scale: PosInt
+
+    @model_validator(mode="after")
+    def _cash_scale_even(self) -> Self:
+        # Unrealized PnL uses position * (bid + ask) * cash_scale / 2; even keeps it exact (I-10).
+        if self.cash_scale % 2:
+            raise ValueError("cash_scale must be even so mid-price PnL stays an exact integer")
+        return self
+
+
+class FeesConfig(_Model):
+    """Per-lot fees in Money units. Negative = rebate."""
+
+    maker_fee_money: int
+    taker_fee_money: int
+
+
+class BookConfig(_Model):
+    self_trade_prevention: Literal["cancel_resting", "cancel_aggressor"]
+
+
+# ---------------------------------------------------------------- data
+
+
+class SyntheticDataConfig(_Model):
+    kind: Literal["synthetic"]
+    s0_ticks: PosInt
+    sigma_ticks_sqrt_s: PosFloat
+    jump_rate_hz: NonNegFloat
+    jump_mean_ticks: NonNegFloat
+    book_update_hz: PosFloat
+    base_spread_ticks: PosInt
+    background_qty: PosInt
+
+
+class ReplayDataConfig(_Model):
+    kind: Literal["replay"]
+    path: NonEmptyStr
+    format: Literal["canonical", "lobster"]
+    price_divisor: PosInt
+    max_rows: PosInt
+
+
+DataConfig = Annotated[SyntheticDataConfig | ReplayDataConfig, Field(discriminator="kind")]
+
+
+class LatencyConfig(_Model):
+    agent_market_data_ns: NonNegInt
+    agent_order_entry_ns: NonNegInt
+    agent_fill_report_ns: NonNegInt
+    jitter_ns: NonNegInt
+
+
+# ---------------------------------------------------------------- adversaries
+
+
+class NoiseTraderConfig(_Model):
+    enabled: bool
+    rate_hz: PosFloat
+    min_qty: PosInt
+    max_qty: PosInt
+    latency_ns: NonNegInt
+
+    @model_validator(mode="after")
+    def _qty_range(self) -> Self:
+        if self.min_qty > self.max_qty:
+            raise ValueError("min_qty must be <= max_qty")
+        return self
+
+
+class InformedTraderConfig(_Model):
+    enabled: bool
+    rate_hz: PosFloat
+    qty: PosInt
+    latency_ns: NonNegInt
+    horizon_s: PosFloat
+    signal_noise_ticks: NonNegFloat
+    threshold_ticks: NonNegFloat
+
+
+class SniperConfig(_Model):
+    enabled: bool
+    qty: PosInt
+    latency_ns: NonNegInt
+    jump_threshold_ticks: PosFloat
+
+
+class SpooferConfig(_Model):
+    enabled: bool
+    rate_hz: PosFloat
+    layers: PosInt
+    layer_qty: PosInt
+    hold_ns: PosInt
+    trade_qty: PosInt
+    latency_ns: NonNegInt
+
+
+class PusherConfig(_Model):
+    enabled: bool
+    rate_hz: PosFloat
+    qty: PosInt
+    push_duration_s: PosFloat
+    latency_ns: NonNegInt
+
+
+class AdversariesConfig(_Model):
+    noise: NoiseTraderConfig
+    informed: InformedTraderConfig
+    sniper: SniperConfig
+    spoofer: SpooferConfig
+    pusher: PusherConfig
+
+    def any_enabled(self) -> bool:
+        return any(
+            adv.enabled
+            for adv in (self.noise, self.informed, self.sniper, self.spoofer, self.pusher)
+        )
+
+
+# ---------------------------------------------------------------- signals
+
+
+class FairValueConfig(_Model):
+    kind: Literal["microprice", "ewma_mid"]
+    halflife_ms: PosFloat
+    imbalance_clip: UnitInterval
+
+
+class VolatilityConfig(_Model):
+    halflife_s: PosFloat
+    floor_ticks_sqrt_s: PosFloat
+
+
+class IntensityConfig(_Model):
+    prior_a: PosFloat
+    prior_k: PosFloat
+    min_fills: PosInt
+    halflife_s: PosFloat
+
+
+class VpinConfig(_Model):
+    bucket_volume: PosInt
+    window_buckets: PosInt
+
+
+class OfiConfig(_Model):
+    halflife_ms: PosFloat
+
+
+class MarkoutConfig(_Model):
+    # TOML arrays arrive as lists; allow list -> tuple for this field only.
+    horizons_ms: Annotated[tuple[PosInt, ...], Field(min_length=1, strict=False)]
+
+    @model_validator(mode="after")
+    def _strictly_increasing(self) -> Self:
+        if any(a >= b for a, b in pairwise(self.horizons_ms)):
+            raise ValueError("horizons_ms must be strictly increasing")
+        return self
+
+
+class ToxicityConfig(_Model):
+    weight_markout: NonNegFloat
+    weight_vpin: NonNegFloat
+    weight_ofi: NonNegFloat
+    logistic_slope: PosFloat
+    logistic_midpoint: float
+    halflife_s: PosFloat
+    jump_pull_ticks: PosFloat
+
+
+class SignalsConfig(_Model):
+    fair_value: FairValueConfig
+    volatility: VolatilityConfig
+    intensity: IntensityConfig
+    vpin: VpinConfig
+    ofi: OfiConfig
+    markout: MarkoutConfig
+    toxicity: ToxicityConfig
+
+
+# ---------------------------------------------------------------- strategy
+
+
+class NaiveStrategyConfig(_Model):
+    kind: Literal["naive"]
+    half_spread_ticks: PosInt
+    qty: PosInt
+
+
+class AvellanedaStoikovConfig(_Model):
+    kind: Literal["avellaneda_stoikov"]
+    gamma: PosFloat
+    horizon_s: PosFloat
+    qty: PosInt
+    min_half_spread_ticks: PosFloat
+
+
+class AdaptiveStrategyConfig(_Model):
+    """GLFT quotes with online (sigma, a, k) and a toxicity overlay (DESIGN ADR-3, ADR-4)."""
+
+    kind: Literal["adaptive"]
+    gamma: PosFloat
+    qty: PosInt
+    min_half_spread_ticks: PosFloat
+    widen_max_mult: Annotated[float, Field(ge=1)]
+    size_shrink_max: UnitInterval
+    skew_per_bias_ticks: NonNegFloat
+
+
+StrategyConfig = Annotated[
+    NaiveStrategyConfig | AvellanedaStoikovConfig | AdaptiveStrategyConfig,
+    Field(discriminator="kind"),
+]
+
+
+# ---------------------------------------------------------------- risk / metrics / bench
+
+
+class RiskConfig(_Model):
+    max_position: PosInt
+    max_order_qty: PosInt
+    max_drawdown_money: PosInt
+    max_quotes_per_s: PosInt
+    stale_ns: PosInt
+    price_band_ticks: PosInt
+    post_only: bool
+
+    @model_validator(mode="after")
+    def _order_within_position(self) -> Self:
+        if self.max_order_qty > self.max_position:
+            raise ValueError("max_order_qty must be <= max_position")
+        return self
+
+
+class MetricsConfig(_Model):
+    snapshot_ms: PosInt
+    sharpe_bucket_s: PosFloat
+
+
+class BenchConfig(_Model):
+    seeds: PosInt
+    bootstrap_samples: PosInt
+    ci_level: Annotated[float, Field(gt=0, lt=1)]
+
+
+# ---------------------------------------------------------------- root
+
+
+class AppConfig(_Model):
+    run: RunConfig
+    instrument: InstrumentConfig
+    fees: FeesConfig
+    book: BookConfig
+    data: DataConfig
+    latency: LatencyConfig
+    adversaries: AdversariesConfig
+    signals: SignalsConfig
+    strategy: StrategyConfig
+    risk: RiskConfig
+    metrics: MetricsConfig
+    bench: BenchConfig
+
+    @model_validator(mode="after")
+    def _adversaries_need_simulated_venue(self) -> Self:
+        if isinstance(self.data, ReplayDataConfig) and self.adversaries.any_enabled():
+            raise ValueError("adversaries require data.kind = 'synthetic' (replay has no venue)")
+        return self

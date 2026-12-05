@@ -1,0 +1,112 @@
+"""Protocol conformance: the fakes type-check as the Protocols (mypy --strict) and behave."""
+
+from __future__ import annotations
+
+import pytest
+
+from mm.domain.errors import ClockRegressionError
+from mm.domain.events import PriceLevel
+from mm.domain.orders import Fill, Quote
+from mm.domain.protocols import Clock, IdGenerator, RandomSource, RngFactory
+from mm.domain.state import IntensityParams, QuoteContext, RiskView, ToxicityScore
+from mm.domain.types import (
+    AgentId,
+    FlowLabel,
+    Liquidity,
+    Money,
+    Nanos,
+    OrderId,
+    Qty,
+    Side,
+    Tick,
+)
+from mm.metrics.base import FillListener
+from mm.risk.base import Allow, RiskRule
+from mm.sim.base import Adversary, AdversaryView
+from mm.strategy.base import QuotingStrategy
+from tests.support.fakes import (
+    AllowAllRule,
+    CountingIds,
+    ManualClock,
+    PassiveAdversary,
+    RecordingFillListener,
+    ScriptedRandom,
+    ScriptedRngFactory,
+    SymmetricStrategy,
+)
+
+
+def test_random_source_fake() -> None:
+    rng: RandomSource = ScriptedRandom([0.0, 0.5])
+    assert [rng.random(), rng.random(), rng.random()] == [0.0, 0.5, 0.0]
+    assert 1 <= rng.randint(1, 3) <= 3
+    factory: RngFactory = ScriptedRngFactory([0.25])
+    assert factory.for_component("noise").random() == 0.25
+
+
+def test_clock_fake_rejects_regression() -> None:
+    clock: Clock = ManualClock(Nanos(10))
+    clock.advance_to(Nanos(10))
+    clock.advance_to(Nanos(20))
+    assert clock.now() == 20
+    with pytest.raises(ClockRegressionError):
+        clock.advance_to(Nanos(19))
+
+
+def test_id_generator_fake_is_monotonic() -> None:
+    ids: IdGenerator = CountingIds()
+    assert [ids.next_id() for _ in range(3)] == [0, 1, 2]
+
+
+def test_strategy_fake() -> None:
+    strategy: QuotingStrategy = SymmetricStrategy(half_spread=1.5, qty=Qty(2))
+    ctx = QuoteContext(
+        now=Nanos(0),
+        fair=100.0,
+        sigma=0.5,
+        intensity=IntensityParams(2.0, 0.8),
+        toxicity=ToxicityScore(0.0, 0.0),
+        position=0,
+        book=None,
+    )
+    intent = strategy.target(ctx)
+    assert intent is not None
+    assert (intent.bid_px, intent.ask_px) == (98.5, 101.5)
+
+
+def test_risk_rule_fake() -> None:
+    rule: RiskRule = AllowAllRule()
+    view = RiskView(Nanos(0), 0, None, Money(0), Money(0), None, None)
+    quote = Quote(PriceLevel(Tick(99), Qty(1)), None)
+    assert rule.check(quote, view) == Allow()
+    assert rule.name == "allow_all"
+
+
+def test_adversary_fake() -> None:
+    adversary: Adversary = PassiveAdversary(AgentId("noise"))
+    view = AdversaryView(Nanos(0), None, None, None, None)
+    assert adversary.agent_id == "noise"
+    assert list(adversary.on_market(view)) == []
+
+
+def test_fill_listener_fake() -> None:
+    listener = RecordingFillListener()
+    sink: FillListener = listener
+    fill = Fill(
+        Nanos(1),
+        OrderId(0),
+        AgentId("mm"),
+        Side.BID,
+        Tick(100),
+        Qty(1),
+        Money(0),
+        Liquidity.MAKER,
+        FlowLabel.NOISE,
+    )
+    sink.on_fill(fill)
+    assert listener.fills == [fill]
+
+
+def test_scripted_random_requires_values() -> None:
+    with pytest.raises(ValueError, match="non-empty"):
+        ScriptedRandom([])

@@ -1,0 +1,9 @@
+# Uninformed flow only: the agent should earn the spread with small markouts.
+[adversaries.informed]
+enabled = false
+
+[adversaries.sniper]
+enabled = false
+
+[data]
+jump_rate_hz = 0.0

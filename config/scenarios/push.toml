@@ -1,0 +1,5 @@
+# One-sided inventory pressure: tests worst-case exposure limits (I-4) and skew.
+[adversaries.pusher]
+enabled = true
+rate_hz = 3.0
+qty = 5

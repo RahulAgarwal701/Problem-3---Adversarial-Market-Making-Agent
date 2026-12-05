@@ -1,0 +1,9 @@
+# Frequent latent jumps and a fast sniper: tests quote pulling and the latency window.
+[data]
+jump_rate_hz = 0.2
+jump_mean_ticks = 6.0
+
+[adversaries.sniper]
+enabled = true
+latency_ns = 20_000
+jump_threshold_ticks = 2.0

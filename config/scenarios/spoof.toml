@@ -1,0 +1,4 @@
+# Layered fake depth against a microprice fair value: tests imbalance clipping.
+[adversaries.spoofer]
+enabled = true
+rate_hz = 0.5

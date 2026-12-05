@@ -1,0 +1,17 @@
+# Real-data replay (no adversaries: historical prints are the flow).
+# Download a LOBSTER sample into data/raw/ first; see data/sample/README.md.
+[data]
+kind = "replay"
+path = "data/raw/AAPL_2012-06-21_34200000_57600000_message_1.csv"
+format = "lobster"
+price_divisor = 100
+max_rows = 2_000_000
+
+[adversaries.noise]
+enabled = false
+
+[adversaries.informed]
+enabled = false
+
+[adversaries.sniper]
+enabled = false

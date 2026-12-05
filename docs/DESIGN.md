@@ -1,0 +1,447 @@
+# YUBI — Adversarial Market-Making Agent: Design Document
+
+Status: **v0.2 (skeleton phase)** · Owner: Rahul Agarwal · Date: 2026-12-06 · Problem 3
+
+v0.2 changes: adopted the challenge's suggested package layout (§3.1); config moved to pydantic (A-5); VPIN added as a toxicity input (ADR-4); Protocol signatures now live in code (§4).
+
+Conventions in this doc: **[A-n]** = assumption we are proceeding on, **[U-n]** = open question / "I'm unsure", **[I-n]** = invariant, **ADR-n** = architecture decision record.
+
+---
+
+## 0. Scope, assumptions, open questions
+
+The challenge brief we have is the evaluation rubric and the SUBMISSION.md schema. The concrete problem statement (problem number, title, any provided simulator or data) has not been supplied, so this design is built around assumptions that are each cheap to change.
+
+| ID | Assumption | Impact if wrong |
+|----|-----------|-----------------|
+| A-1 | Single instrument, continuous double auction, price-time priority. | Multi-asset would add a portfolio risk layer; core ports unchanged. |
+| A-2 | "Adversarial" = our agent must survive counterparties that exploit market makers (informed traders, latency snipers, spoofers, inventory pushers). We build these adversaries ourselves inside the simulator. | If a grader-provided simulator exists, we write one adapter implementing `MarketDataSource` + `OrderEntry`; agent code is untouched. |
+| A-3 | Primary data = **synthetic, seeded** (gives ground-truth labels for toxic flow). Secondary = real L1/L2 replay (LOBSTER sample, Binance bookTicker) for "unseen inputs". See §11. | — |
+| A-4 | Prices are integer ticks; quantities are integer lots; time is integer nanoseconds. | — |
+| A-5 | **(revised v0.2)** Runtime dependencies are stdlib plus **pydantic** (config validation only, confined to `mm.config` by an architecture test). Dev: pytest, pytest-cov, mypy, ruff, pre-commit. All direct deps are pinned exactly; transitive deps are pinned in `uv.lock`. | Docker build needs PyPI access once; the runtime itself still makes no network calls. |
+| A-6 | Grading weights given in the rubric (35/25/20/20) drive priorities: invariants and tests first, performance and statistics second. | — |
+
+| ID | Open question |
+|----|---------------|
+| U-1 | ~~Problem number and title~~ Resolved: Problem 3, "Adversarial Market-Making Agent". |
+| U-2 | Whether graders inject their own data or constraint changes during the defense ("adapt live"). We design for it anyway: every parameter in config, every behaviour behind a port. |
+| U-3 | Exact GLFT closed-form constants (§10, ADR-3) — I will verify against Guéant (2017) before implementing and unit-test against hand-computed values; I won't rely on memory. |
+| U-4 | Python-level throughput of the event loop. My guess is order 10⁵ events/s, but I'm unsure; it will be measured, not claimed. |
+
+**Verification environment (honest status).** The build workspace has no PyPI or Docker Hub access and no running Docker daemon. pytest and mypy are installed there only for Python 3.13. What is verified there: pytest (Python 3.13), `mypy --strict` targeting 3.11, ruff, and `compileall` plus an import check on real Python 3.11 for every module that doesn't need pydantic. What has to run on a machine with network access: `uv lock`, `make pin-images`, `docker build`, `make run` in Docker, pytest-cov and pre-commit. Every reported result says where it ran.
+
+---
+
+## 1. Problem framing
+
+### 1.1 Market making
+A market maker continuously posts a bid at `b` and an ask at `a` around its estimate of fair value `S`. Revenue comes from earning the half-spread on round trips (plus maker rebates); cost comes from **inventory risk** (holding a position while `S` moves) and **adverse selection** (being filled precisely when the counterparty knows `S` is about to move against us).
+
+PnL decomposes, per fill `f` with side sign `ε` (+1 we bought, −1 we sold), fill price `p_f`, quantity `q_f`, fair value at fill `S_f` and at horizon `S_{f+h}`:
+
+```
+spread capture      = ε · (S_f − p_f) · q_f            (≥ 0 if we quoted on the right side of fair)
+adverse selection   = ε · (S_{f+h} − S_f) · q_f         (the h-markout; negative = we were picked off)
+inventory PnL       = Σ_t position_t · (S_{t+1} − S_t)  (residual after the markout window)
+fees/rebates        = −Σ fee_f
+total PnL           = cash + position · mark  (identity checked to the integer unit, see I-10)
+```
+
+### 1.2 Adverse selection and toxic flow
+Glosten–Milgrom intuition: if a fraction `π` of arriving traders is informed, the zero-profit spread must widen with `π`. Flow is **toxic** when the direction of an aggressor's trade predicts the next price move. We cannot see who is informed, so we estimate toxicity online from:
+
+1. **Fill markouts** — EWMA of `ε·(S_{f+h} − S_f)` at several horizons `h`. Persistent negative markouts = we are being picked off.
+2. **Order-flow imbalance** — signed aggressor volume over a decaying window; one-sided bursts precede moves.
+3. **Quote staleness at fill** — fills that arrive within `latency` of a fair-value jump are sniper fills.
+
+The defence is to make the quote a function of toxicity: widen spreads, shrink size, skew away from the toxic side, and pull quotes entirely during detected jumps or stale data.
+
+### 1.3 Adversaries we model (all seeded, all configurable, all toggleable)
+
+| Adversary | What it knows | What it does | What it attacks |
+|-----------|--------------|--------------|-----------------|
+| Noise trader | Nothing | Poisson market orders, random side | Baseline uninformed flow (our revenue source) |
+| Informed trader | Noisy look-ahead of latent fair `S_{t+H}` | Trades when signal clears our quote by `θ` ticks | Spread vs adverse selection |
+| Latency sniper | Latent fair with lower latency than us | On a jump > `J` ticks, hits our stale quote before we refresh | Our latency / quote-refresh logic |
+| Spoofer | Our fair-value model is book-imbalance sensitive | Posts and cancels large fake depth on one side, then trades on the other | Microprice-based fair value |
+| Inventory pusher | Our position (inferred from our skew) | Persistent one-sided flow to push us to the limit, then reverses | Risk limits and skew |
+
+Synthetic mode labels every aggressive order with its originating adversary class → **ground truth** for toxicity-detector precision/recall.
+
+---
+
+## 2. Domain model
+
+All domain types are **frozen dataclasses with `slots=True`**, no behaviour beyond validation in `__post_init__`.
+
+```
+Tick      = NewType("Tick", int)       # price in ticks; only TickRounder creates Ticks from floats
+Qty       = NewType("Qty", int)        # lots, > 0 for orders
+Nanos     = NewType("Nanos", int)      # simulated time
+Money     = NewType("Money", int)      # fixed-point: 1 unit = 1/CASH_SCALE tick·lot (CASH_SCALE even, from config)
+OrderId   = NewType("OrderId", int)
+AgentId   = NewType("AgentId", str)
+
+Side(Enum): BID=+1, ASK=-1
+FlowLabel(Enum): NOISE, INFORMED, SNIPER, SPOOFER, PUSHER, EXOGENOUS   # ground truth, never visible to the agent
+
+Instrument(symbol, tick_size_display: str, lot_size: int, cash_scale: int)
+BookTop(ts, bid_px, bid_qty, ask_px, ask_qty)            # exogenous L1 (L2 = tuple of levels, optional)
+Trade(ts, px, qty, aggressor: Side, label: FlowLabel)
+Order(id, owner, side, px, qty, ts_sent, kind: LIMIT|IOC, label)
+Quote(bid_px, bid_qty, ask_px, ask_qty)                  # desired two-sided state, integer
+QuoteIntent(bid: float, ask: float, bid_qty, ask_qty)    # model-space, float; pre-rounding
+Fill(ts, order_id, owner, side, px, qty, fee: Money, counterparty_label: FlowLabel)
+Markout(fill_id, horizon_ns, value_ticks: float)
+ToxicityScore(level: float ∈ [0,1], bias: float ∈ [-1,1])  # bias>0 = buy-side toxic
+RiskView(position, resting: Quote|None, pnl: Money, peak_pnl: Money, last_md_ts, now)
+PnLSnapshot(ts, position, cash: Money, mark_x2: int, realized, unrealized, fees, spread_capture, adverse_sel)
+RunReport(config_hash, seed, metrics..., invariant_violations, determinism_hash, perf: PerfSection)
+```
+
+Integer mid: `mark_x2 = bid_px + ask_px` (twice the mid, always an integer). Unrealized PnL in `Money` = `position · mark_x2 · CASH_SCALE / 2` — exact because `CASH_SCALE` is even (validated at config load).
+
+---
+
+## 3. Component diagram
+
+```mermaid
+flowchart LR
+  subgraph Infra
+    CFG[Config loader<br/>TOML → frozen dataclasses]
+    RNG[RngFactory<br/>string-seeded per component]
+    CLK[SimClock]
+    IDS[IdGenerator]
+  end
+
+  subgraph Data
+    SYN[SyntheticSource<br/>latent jump-diffusion + background book]
+    CSV[CanonicalCsvSource]
+    LOB[LobsterAdapter]
+    VAL[EventValidator<br/>quarantine bad rows]
+  end
+
+  subgraph Simulator
+    Q[EventScheduler<br/>heapq keyed ts,seq]
+    LAT[LatencyModel]
+    VEN[SimVenue<br/>price-time matching]
+    RVEN[ReplayVenue<br/>trade-through fills]
+    ADV[Adversaries<br/>noise/informed/sniper/spoofer/pusher]
+    ORA[LatentPriceOracle<br/>adversaries + markouts only]
+  end
+
+  subgraph Agent
+    FV[FairValueModel]
+    VOL[VolatilityEstimator]
+    INT[IntensityEstimator A,k]
+    TOX[ToxicityModel]
+    STR[QuotingStrategy<br/>GLFT / AS / Fixed]
+    OVL[ToxicityOverlay<br/>decorator]
+    RND[TickRounder<br/>only float→Tick]
+    RISK[RiskGate<br/>chain of RiskRules]
+    KILL[KillSwitch]
+  end
+
+  subgraph Accounting
+    LED[Ledger<br/>integer cash/position]
+    MKO[MarkoutTracker]
+    INV[InvariantMonitor]
+    MET[MetricsCollector]
+    REP[ReportWriter<br/>JSON + Markdown + HTML/SVG]
+  end
+
+  CFG --> COMP[Composition root<br/>app/compose.py]
+  COMP -.builds.-> Data & Simulator & Agent & Accounting
+  SYN & CSV & LOB --> VAL --> Q
+  Q --> VEN & RVEN & ADV
+  ORA --> ADV & MKO
+  Q -->|md after latency| FV --> VOL & STR
+  INT & VOL & TOX --> STR --> OVL --> RND --> RISK --> KILL
+  RISK -->|quote after latency| Q
+  ADV -->|orders after latency| Q
+  VEN & RVEN -->|fills| LED & TOX & MKO & INV & MET
+  MKO --> TOX
+  LED --> RISK
+  MET --> REP
+```
+
+Dependency rule: arrows point from concrete modules to **ports** (Protocols in each package's `base.py`). Only `composition_root.py` imports concrete classes, and only `cli.py` imports the composition root. The agent packages (`strategy`, `signals`, `risk`) never import `sim`, `book` or `metrics`. `tests/invariants/test_architecture.py` enforces these rules by parsing imports.
+
+> v0.2 naming: the diagram's "Data" group lives in `sim/sources/`, "Accounting" in `metrics/` (ledger = `metrics/pnl.py`) and `risk/invariants.py`, the agent models in `signals/`, and the toxicity overlay in `strategy/adaptive.py`.
+
+### 3.1 Package layout (challenge's suggested structure, v0.2)
+
+```
+src/mm/
+  domain/      types events orders state errors protocols      # pure; stdlib only
+  book/        base order_book matching                        # LOB + matching engine
+  sim/         base clock rng ids scheduler latency venue replay_venue oracle loop
+    sources/   synthetic canonical_csv lobster validation
+    adversaries/ noise informed sniper spoofer pusher
+  strategy/    base naive avellaneda_stoikov glft adaptive rounding agent
+  signals/     base fair_value volatility intensity vpin ofi markout toxicity
+  risk/        base limits pretrade kill_switch gate invariants
+  metrics/     base pnl adverse_selection stats collector report
+  config/      schema (pydantic) loader (tomllib + overlays + hash)
+  cli.py  composition_root.py  __main__.py
+config/        default.toml  scenarios/{calm,toxic,sniper,spoof,push,stress,replay_lobster}.toml
+tests/         unit/ property/ invariants/ adversarial/ stress/ support/
+data/sample/   benchmarks/   docs/
+```
+Strategy naming: `naive` = fixed spread baseline; `avellaneda_stoikov` = AS benchmark; `adaptive` = GLFT (`glft.py`, pure formulas) + online σ/(A,k) + toxicity overlay. Property tests use seeded stdlib generators rather than Hypothesis: they are deterministic, need no extra dependency, and I could run them in the build workspace. The trade-off is that failing cases are not automatically shrunk.
+
+### 3.2 SOLID mapping (for the defense)
+- **S** — each module owns one concern; e.g. `TickRounder` is the single float→int boundary, `Ledger` the single cash mutator.
+- **O** — new strategies, risk rules, adversaries, data formats are new classes registered in the composition root; no edits to the loop.
+- **L** — all `QuotingStrategy` implementations are tested by one shared contract-test suite (parametrised over implementations).
+- **I** — the venue is split into `OrderEntry`, `AggressorSink`, `TradePrintSink`, `LiquidityFeed`; replay mode never sees `AggressorSink`.
+- **D** — the agent depends on Protocols only; all collaborators injected via constructors. No DI framework, no globals, no module-level RNG.
+
+### 3.3 Order book and matching engine (implemented)
+
+**Split.** `LimitOrderBook` is storage only: levels, FIFO queues, indexes and self-audit. `PriceTimeMatchingEngine` holds the rules: price-time priority, IOC, post-only, self-trade prevention, modify semantics and fees via an injected `FeeSchedule`. Each is tested on its own, and the engine depends on the `OrderBook` Protocol, not on the class.
+
+**Data structures and costs** (L = active price levels on a side, k = orders at a level):
+
+| Need | Structure | Cost | Why not the alternative |
+|------|-----------|------|-------------------------|
+| Ordered price levels | `dict[px, Level]` plus a sorted `list` of keys `px × side.sign` (bisect) | best level O(1); remove exhausted best O(1) (`list.pop`); insert/remove interior O(log L) search + O(L) memmove | `sortedcontainers.SortedDict` is third-party (the architecture test forbids it outside `mm.config`). A heap needs lazy deletion and gives no ordered depth. With L in the tens to hundreds, a C memmove beats a pure-Python tree. |
+| Time priority in a level | `OrderedDict[order_id, RestingOrder]` | append O(1), head O(1), cancel-by-id O(1), FIFO iteration | `deque`: cancel-by-id is O(k), and market makers cancel constantly. Tombstones would corrupt level quantity and `queue_ahead`. Plain `dict`: `next(iter(d))` slows down after many head deletions (dead slots). |
+| Top-of-book size | level quantity kept incrementally | O(1) | Summing the queue costs O(k) per quote. |
+| Cancel / modify lookup | `dict[order_id, RestingOrder]` | O(1) | — |
+| Self-trade check and agent's own orders | `dict[owner, dict[order_id, None]]` (ordered set) | O(1) update, O(n_owner) list | — |
+| Order state | immutable `RestingOrder` snapshots. A partial fill replaces the value under the same key, which keeps its FIFO position. | one allocation per partial fill | Mutable records could be changed through a reference held elsewhere; immutable snapshots rule that out. |
+
+**Semantics.** Trades print at the resting price. A same-price size cut keeps priority; any other modify re-enters the queue as a new arrival and may trade. Order ids are single-use. STP is set in config (`[book] self_trade_prevention`).
+
+**Verification.** The engine and a naive reference book (a flat list, re-sorted on every match) must emit identical event streams for random operation sequences. After every step an event ledger checks: no double fill, per-call and global quantity conservation, book never crossed, replayed state equals the book, and a clean structural audit. Drivers: seeded stdlib (runs everywhere) and Hypothesis (derandomized, shrinks counterexamples). Mutation check: 8 injected bugs (trade at the taker's price, LIFO queue, stale level quantity, size-up keeps priority, IOC rests, no STP, overfilled maker, worst level first) were all caught by the seeded property tests.
+
+**Measured (indicative only):** about 5 µs/op median (~200k ops/s), engine alone, random mix of submit/cancel/modify, CPython 3.13 in the build workspace. Part of that cost is validation in every event and fill constructor, a deliberate trade of speed for safety. Formal benchmarks come in Phase 7.
+
+---
+
+## 4. Abstract interfaces (Protocols)
+
+**v0.2: the code is now the source of truth for signatures.** Protocols live next to the package that owns them, and `mypy --strict` checks hand-written fakes against them (`tests/support/fakes.py`). Use the files below; the v0.1 listing that used to be here is superseded.
+
+| File | Protocols / contracts |
+|------|-----------------------|
+| `domain/protocols.py` | `RandomSource`, `RngFactory`, `Clock`, `IdGenerator` |
+| `book/base.py` | `OrderBook`, `MatchingEngine`, `MatchResult` |
+| `sim/base.py` | `RawEventSource`, `EventValidator` (`Accepted`/`Rejected`), `MarketDataSource`, `LatentPriceOracle`, `EventScheduler` + `SimEvent` variants, `LatencyModel`, `LiquidityFeed`, `OrderEntry`, `AggressorSink`, `TradePrintSink`, `Adversary` + `AdversaryView`, `Simulation` |
+| `strategy/base.py` | `QuotingStrategy`, `TickRounder`, `TradingAgent` |
+| `signals/base.py` | `FairValueModel`, `VolatilityEstimator`, `IntensityEstimator`, `FlowSignal` (VPIN, OFI), `MarkoutTracker`, `ToxicityModel` |
+| `risk/base.py` | `RiskRule` (`Allow`/`Amend`/`Reject`), `RiskGate` + `GateResult`, `KillSwitch`, `InvariantMonitor` |
+| `metrics/base.py` | `FillListener`, `Ledger`, `MetricsSink`, `ReportWriter` |
+
+Changes from v0.1 worth defending:
+- `Quote` and `BookTop` hold optional `PriceLevel`s, so one-sided quotes (side dropped at the position limit) and one-sided books can be represented, while crossed or locked states can't be constructed at all.
+- Raw input (`RawEvent`) is separated from validated domain events. Only `EventValidator` turns rows into `MarketEvent`s, so a domain object is always valid.
+- `AggressorSink.submit` and `InvariantMonitor.check_fill` take the order's arrival time explicitly, so latency causality (I-5) can be checked.
+
+### 4.1 Configuration schema (`config/default.toml`, validated by `config/schema.py`)
+Pydantic v2 models: frozen, `extra="forbid"` (typos are errors), strict (a string is never coerced into a number), and **no field has a default**, so every parameter must appear in the TOML. Cross-field rules: `cash_scale` even, `max_order_qty ≤ max_position`, markout horizons strictly increasing, adversaries only with synthetic data. Discriminated unions on `kind` cover `data` and `strategy`. Scenario overlays deep-merge onto the base, and a table whose `kind` changes is replaced whole. `config_hash` is the SHA-256 of canonical JSON and is checked to be independent of `PYTHONHASHSEED`. Magic numbers in comparisons are flagged by ruff `PLR2004`. An AST test for numeric literals in implementation modules is planned for Phase 1 and is not in place yet.
+
+The key list below is v0.1; the authoritative list is `config/default.toml`.
+
+```
+[run]        seed, duration_s, mode = "synthetic"|"replay", out_dir
+[instrument] symbol, tick_size_display, lot_size, cash_scale (even)
+[data.synthetic] s0_ticks, sigma_ticks_sqrt_s, jump_rate_hz, jump_mean_ticks, book_update_hz,
+                 base_spread_ticks, background_qty
+[data.replay]  path, format = "canonical"|"lobster", price_divisor, max_rows
+[latency]    agent_md_ns, agent_order_ns, sniper_ns, informed_ns, noise_ns, jitter_ns
+[adversary.<name>] enabled, rate_hz, size, + per-type params (horizon_s, signal_noise, threshold_ticks, jump_ticks, layer_qty…)
+[model.fair]     kind = "microprice"|"ewma_mid", halflife_ms, imbalance_clip
+[model.vol]      halflife_s, floor_ticks_sqrt_s
+[model.intensity] prior_A, prior_k, min_fills, halflife_s
+[model.toxicity] horizons_ms, weights, halflife_s, logistic_a, logistic_b, jump_pull_ticks
+[strategy]   kind = "glft"|"as"|"fixed", gamma, base_qty, min_half_spread_ticks, horizon_s (AS only)
+[overlay]    widen_max_mult, size_shrink_max, skew_per_bias_ticks
+[risk]       max_position, max_order_qty, max_drawdown_money, max_quotes_per_s, stale_ns,
+             price_band_ticks, post_only
+[metrics]    snapshot_ms, markout_horizons_ms, sharpe_bucket_s
+[bench]      seeds, bootstrap_samples, ci_level
+```
+
+---
+
+## 5. Event flow
+
+Discrete-event simulation (ADR-1). One `EventScheduler` holds every future event; one loop pops in `(ts, seq)` order and dispatches. There are no threads in the core loop (ADR-5).
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant L as Loop / Scheduler
+  participant S as Source (+Oracle)
+  participant V as Venue
+  participant X as Adversaries
+  participant A as Agent (FV→Tox→Strategy→Overlay→Rounder→Risk)
+  participant K as Ledger / Markout / Invariants / Metrics
+
+  S->>L: BookTop/Trade @t (validated)
+  L->>V: on_book(book) @t
+  L->>X: AdversaryView(book, our resting quote, latent fair*) @t
+  X-->>L: schedule Order @t+lat_adv
+  L->>A: on_market_data(event) @t+lat_md
+  A->>A: fair, σ, (A,k), tox → QuoteIntent → Quote (ticks) → RiskGate
+  A-->>L: schedule Replace/Pull @t+lat_md+lat_order
+  L->>V: Order arrives → submit() matches vs resting (price-time)
+  V-->>K: Fill(s) → Ledger, MarkoutTracker, InvariantMonitor.check_fill
+  L->>A: on_fill @t_fill+lat_md
+  A->>A: ToxicityModel.on_fill
+  L->>V: Replace arrives → replace_quote() (old quote live until here!)
+  L->>K: Timer @snapshot_ms → Ledger.snapshot, Markout.due → Tox.on_markout, Metrics
+  Note over A,K: Any InvariantViolation or drawdown breach → KillSwitch.trip → reduce-only for rest of run
+```
+`*` latent fair is only in the view for privileged adversaries (informed, sniper), as configured.
+
+Key timing property: our quote change is **not** effective until `t + lat_md + lat_order`. Fills against the old quote in that window are exactly what the sniper exploits and what the tests assert.
+
+**Replay mode** differs only in wiring: `ReplayVenue` replaces `SimVenue`; no adversaries; our resting order fills when a historical trade prints *through* our price, or *at* our price after the estimated queue ahead (displayed qty at our level when we joined) is consumed. This fill model is conservative and is documented as a limitation.
+
+---
+
+## 6. Invariants
+
+Each invariant has (a) a design mechanism that makes it hold, (b) a runtime check in `InvariantMonitor` (always on in tests, configurable in runs), and (c) named tests.
+
+| ID | Invariant | Mechanism | Tested by |
+|----|-----------|-----------|-----------|
+| I-1 | All order/quote/fill prices are `int` ticks; floats never reach the venue. | `TickRounder` is the only float→`Tick` conversion; mypy `NewType`; runtime `type(px) is int`. | arch test greps for `Tick(` outside rounding.py; property tests |
+| I-2 | Own quote never crossed or locked: `bid_px < ask_px`, `bid_px ≥ 1`. | Rounder: bid = floor, ask = ceil, then enforce min width; risk rule `QuoteSanity`. | property: random intents ⇒ valid quotes |
+| I-3 | Post-only: `bid_px < best_ask`, `ask_px > best_bid` (if `post_only`). | Rounder clamps against book. | unit + property |
+| I-4 | **Worst-case exposure ceiling**: `position + resting_bid_qty ≤ max_position` and `position − resting_ask_qty ≥ −max_position` at all times (no double-allocation of risk). | `PositionLimit` rule checks resting + pending, not just position; amends size, may drop a side. | property over random fill sequences |
+| I-5 | Fill legality: buy fill `px ≤ limit`, sell `px ≥ limit`; fill at resting price; `Σ fill qty ≤ order qty`; no fill on cancelled order; no fill with `ts < arrival ts`. | Matching engine; orders carry arrival ts. | matching unit + property tests |
+| I-6 | Conservation: every fill has equal and opposite quantity and cash on both sides; `Σ` over participants = 0 (fees excluded, accounted separately). | Venue emits paired fills. | property test over random order streams |
+| I-7 | Monotonic time; deterministic tie-breaking by `seq`. | `SimClock.advance_to` raises on regression; scheduler key `(ts, seq)`. | unit |
+| I-8 | **Determinism**: same config + seed ⇒ byte-identical `RunReport` (perf section excluded) and identical `determinism_hash`. | String-seeded per-component RNG; no wall-clock in logic; sorted dict iteration. | integration: run twice, compare hash; run with different `PYTHONHASHSEED` |
+| I-9 | Kill switch is absorbing: once tripped, only reduce-only quotes (or none) until end. | `KillSwitch` state checked first in `RiskGate`. | scenario test: forced drawdown |
+| I-10 | PnL identity: `cash + position·mark` = `realized + unrealized` = `spread_capture + adverse_sel + inventory + fees`, exact in `Money` at final mark. | Integer `Money`, `mark_x2`, even `CASH_SCALE`; attribution computed from the same fill log. | unit + property |
+| I-11 | Quote-rate ceiling: ≤ `max_quotes_per_s` replaces per sliding second. | `RateLimit` rule (Keep instead of Replace when saturated). | unit |
+| I-12 | Stale-data guard: no live quote if `now − last_md_ts > stale_ns`. | `StaleData` rule ⇒ Pull. | scenario: data gap |
+| I-13 | Bad input never crashes or propagates: crossed books, qty ≤ 0, non-monotonic ts, price not on tick grid, NaN → quarantined + counted. | `EventValidator` in front of the scheduler. | fuzz test with corrupted CSV rows |
+| I-14 | Information barrier: the agent never sees the latent price or flow labels. | Oracle/labels not injected into agent; `FlowLabel` stripped from agent-side `Trade` view. | arch test on imports + unit on views |
+
+### 6.1 Concurrency
+Core simulation is single-threaded by design (ADR-5): no shared mutable state, no locks, no race-induced nondeterminism. Parallelism happens only *across* independent runs (Monte Carlo seeds) via `multiprocessing` with results re-sorted by seed before aggregation, so the aggregate is deterministic too.
+
+### 6.2 Edge and adversarial scenarios in the test suite
+Empty data; single event; one-sided book (no bid); crossed/locked input book; zero/negative qty; duplicate timestamps; time gap (halt) → stale guard; 50-tick jump → sniper; price near zero (bid clamps to ≥ 1 tick); position at limit (only the reducing side quoted); drawdown → kill switch; quote-rate saturation; informed-flow burst; spoofing layers against microprice; inventory pusher reversal; latency change mid-run (config scenario); malformed CSV rows; replay with trades but no book updates.
+
+---
+
+## 7. Quantitative core (summary; details in ADR-3/4)
+
+- **Fair value**: microprice `S = (bid·Qa + ask·Qb)/(Qa+Qb)` with imbalance clipped (anti-spoof), smoothed by EWMA with half-life from config. Fallback EWMA-mid.
+- **Volatility**: EWMA of squared fair-value increments normalised by `dt`, in ticks/√s, floored.
+- **Fill intensity**: `λ(δ) = A·e^{−kδ}` calibrated online from exposure time at each half-spread vs fills (Poisson MLE on buckets), with config priors until `min_fills`.
+- **Quoting**: GLFT closed-form (ADR-3); AS and fixed-spread as benchmarks behind the same Protocol.
+- **Toxicity overlay** (decorator on any strategy): half-spread × `(1 + (widen_max_mult−1)·level)`, size × `(1 − size_shrink_max·level)`, extra skew `skew_per_bias_ticks·bias` away from the toxic side; pull both sides if a fair-value jump > `jump_pull_ticks` is in progress.
+
+---
+
+## 8. Performance and statistical validation plan
+
+| Measurement | Method | Reported as |
+|-------------|--------|-------------|
+| Decision latency (md → quote) | `perf_counter_ns` around `on_market_data`, kept out of the determinism hash | p50/p90/p99/p99.9, max |
+| Throughput | events/s over full run, 5 repetitions | median ± IQR, hardware stated |
+| Strategy quality | N seeds (config `bench.seeds`, default 30) × {Fixed, AS, GLFT, GLFT+Overlay} × scenarios | mean PnL, Sharpe, max DD, fill ratio, markouts @ each horizon, with 95% bootstrap CIs |
+| Strategy comparison | **Common random numbers**: same seeds across strategies ⇒ paired differences, lower variance | paired bootstrap CI on ΔPnL and ΔSharpe |
+| Toxicity detector | vs ground-truth labels in synthetic mode | precision, recall, F1 at chosen threshold; reliability (calibration) table by score decile |
+| Robustness | sweep latency and informed-fraction | PnL surface table |
+
+`make run` budget (< 3 min total): Docker build ≈ 30–60 s with a stdlib-only runtime image (to be measured), simulation + report ≤ 60 s on sample data, full Monte Carlo is `make bench` (not part of `make run`).
+
+---
+
+## 9. Trade-offs and 10× scaling (preview for SUBMISSION §7)
+
+- **Python object-per-event loop** is the bottleneck at 10×. Remediation path: (1) `__slots__` + preallocated event pools; (2) vectorised pre-generation of exogenous paths (hybrid sim, the agent loop stays event-driven); (3) port matching engine + ledger to Rust/Cython behind the same Protocols; (4) shard Monte Carlo across processes/machines (already embarrassingly parallel).
+- **heapq scheduler** is O(log n) per event; at 10× pending events a calendar queue/timing wheel gives amortised O(1).
+- **Markout tracker** holds pending fills per horizon in deques: O(1) per fill, memory O(fills within the longest horizon).
+- **Replay** at 10× data: stream rows lazily (already an iterator), never load into memory.
+
+---
+
+## 10. Architecture Decision Records
+
+### ADR-1 — Event-driven discrete-event simulation (vs vectorised backtest)
+- **Context.** Market making is path-dependent: our quotes change which orders fill, fills change inventory, inventory changes quotes, and adversaries react to our resting quotes with their own latency.
+- **Options.** (a) Vectorised (NumPy/pandas) backtest over bars or ticks. (b) Event-driven simulation with a priority queue and explicit latencies. (c) Hybrid.
+- **Decision.** (b) for the agent/venue loop, with (c) as the scaling path (pre-generate exogenous paths in bulk).
+- **Rationale.** Vectorised backtests cannot express feedback (fills depend on our previous decisions), latency races, or queue position without look-ahead bias. The sniper adversary exists *only* because of the latency window, which a vectorised model erases.
+- **Consequences.** Lower raw throughput in Python (measured, see U-4); much higher fidelity; every event is unit-testable in isolation; determinism is easy (single ordered queue).
+
+### ADR-2 — Integer ticks and fixed-point integer cash (vs `Decimal` vs `float`)
+- **Context.** Rubric explicitly scores "strict financial math conventions"; hard rule says integer-tick prices.
+- **Options.** (a) `float` everywhere. (b) `decimal.Decimal`. (c) `int` ticks + `int` fixed-point `Money`; floats only inside models.
+- **Decision.** (c).
+- **Rationale.** `float` breaks associativity, so PnL depends on summation order and equality checks are unreliable — fatal for the determinism and PnL-identity invariants. `Decimal` is exact but slower, and its rounding mode lives in a thread-local *context* — hidden global state that violates DI and can silently differ between call sites. Python `int` is exact, unbounded (no overflow) and fastest. Models legitimately need continuous math (σ, log-intensities), so floats are allowed *only* in model space, with `TickRounder` as the single, tested, conservative (bid↓/ask↑) boundary.
+- **Consequences.** Mid is represented as `mark_x2`; `CASH_SCALE` must be even; fees configured in `Money` units. A port to C/Rust would need explicit 64-bit overflow checks (noted for §7).
+
+### ADR-3 — GLFT as primary quoting model (vs Avellaneda–Stoikov)
+- **Context.** Need inventory-aware optimal quotes with risk limits.
+- **AS (2008).** Reservation price `r = S − q·γ·σ²·(T−t)`; total spread `γσ²(T−t) + (2/γ)·ln(1 + γ/k)`. Requires a terminal horizon `T`: quotes depend on time-to-close, spreads collapse as `t→T`, and there is no inventory bound in the solution.
+- **GLFT (Guéant–Lehalle–Fernandez-Tapia 2013; closed-form approximation Guéant 2017).** Infinite-horizon, stationary quotes with explicit inventory constraints. Approximate form with unit lot (to be verified, U-3):
+  `c1 = (1/γ)·ln(1 + γ/k)`, `c2 = sqrt( (γσ²)/(2Ak) · (1 + γ/k)^(1 + k/γ) )`,
+  `δ_bid(q) = c1 + (q + ½)·c2`, `δ_ask(q) = c1 − (q − ½)·c2` ⇒ half-spread `c1 + c2/2`, skew `−q·c2`.
+- **Decision.** GLFT primary; AS and fixed-spread implemented behind the same `QuotingStrategy` Protocol as benchmarks.
+- **Rationale.** Our agent runs continuously with no natural close; GLFT is time-stationary (no artificial end-of-horizon behaviour), its skew is linear in inventory (easy to reason about and to test), and it uses the same `(A, k)` intensity model we calibrate online. Inventory limits are enforced *both* by the model (side dropped at ±max_position) and independently by the risk gate (defence in depth).
+- **Consequences.** Needs online `(A, k)` and σ estimates; mis-calibration is bounded by config floors/caps and by the toxicity overlay. Comparing AS vs GLFT on common random numbers gives a defensible empirical result for SUBMISSION §6.
+
+### ADR-4 — Online interpretable toxicity model (vs VPIN vs ML classifier)
+- **Options.** (a) VPIN (volume-bucketed order imbalance). (b) Supervised ML classifier on flow features. (c) Online score combining multi-horizon fill markouts, decayed signed order-flow imbalance and jump/staleness flags, squashed through a logistic with config coefficients.
+- **Decision.** (c), as a decorator (`ToxicityOverlay`) applicable to any strategy.
+- **Rationale.** O(1) per event, no training phase (no train/test leakage risk on synthetic data generated by our own adversaries), every coefficient is explainable in the defense, and its quality is measurable against synthetic ground truth (precision/recall/calibration). VPIN needs volume bucketing and its predictive power is disputed in the literature; ML adds dependencies and risks overfitting to our own simulator.
+- **Consequences.** Coefficients are tuned on a separate seed range from evaluation seeds (documented split). An ML model can be added later behind the same `ToxicityModel` Protocol without touching the strategy.
+- **Amendment (v0.2).** The challenge's suggested structure lists VPIN, so VPIN becomes **one input** to the composite score (`signals/vpin.py`, `weight_vpin` in config) next to markouts and OFI, all behind the same `FlowSignal` Protocol. This makes VPIN's disputed predictive power testable instead of assumed: Phase 5 reports detector precision/recall with and without it, on the same seeds.
+
+### ADR-5 — Determinism and concurrency model
+- **Options.** (a) asyncio/threads mirroring a live system. (b) Single-threaded event loop; per-component RNG streams; process-level parallelism across seeds only.
+- **Decision.** (b). RNG: `random.Random(f"{root_seed}:{component_name}")` per component, created by `RngFactory` and injected. Python seeds `str` via SHA-512, so streams do not depend on `PYTHONHASHSEED` or platform.
+- **Rationale.** Thread scheduling is a source of nondeterminism; simulated latency is modelled explicitly in the scheduler, so real concurrency adds risk without fidelity. Per-component streams mean adding an adversary doesn't perturb the noise trader's sequence — experiments stay comparable (needed for common random numbers).
+- **Consequences.** The loop itself is not parallel; scaling is across runs (ADR-1 consequences, §9). Wall-clock measurements are segregated into `PerfSection`, excluded from the determinism hash.
+
+---
+
+## 11. Data plan
+
+**Recommendation: synthetic first, real replay second.**
+
+1. **Synthetic (default for `make run`, generated from seed, nothing to download).** Latent fair = arithmetic Brownian motion in ticks + compound-Poisson jumps (optionally regime-switching σ); background book around latent fair with configurable spread/depth; adversary flow on top. Only synthetic data gives ground truth for toxicity precision/recall and adverse-selection attribution. A small committed fixture (`data/sample/`) keeps tests hermetic.
+2. **LOBSTER sample files (NASDAQ, reconstructed from TotalView-ITCH).** Each ticker-day ships as a `message` file and an `orderbook` file; prices are integers in dollars × 10,000, so conversion to $0.01 ticks is exact integer division by 100. Free sample days exist for a few large-cap tickers (e.g. AAPL/AMZN/GOOG/INTC/MSFT, 2012-06-21) on lobsterdata.com's sample-data page — I'm not certain whether download needs a sign-up, so please check. Use: replay "unseen input" robustness tests via `LobsterAdapter`.
+3. **Binance public data (data.binance.vision).** USD-M futures `bookTicker` (best bid/ask updates) and `trades` daily files, e.g. BTCUSDT. Large, free, no account. Use: stress/throughput tests on real crypto microstructure.
+
+If you download any of these, put them under `YUBI/data/raw/` (git-ignored) and tell me the file names; the adapters will be built against the actual files, not my recollection of their format.
+
+---
+
+## 12. How this maps to SUBMISSION.md
+
+| SUBMISSION section | Source in this doc |
+|--------------------|--------------------|
+| 1 Problem Definition | §1 |
+| 2 Solution Approach / trade-offs | §5 (user view = CLI run), ADR summaries |
+| 3 UI | CLI (`mm run`, `mm bench`) + generated `report.md` / self-contained `report.html` (inline SVG, stdlib only) |
+| 4 Architecture & formulation | §2–4, §7, ADR-1/2/3 |
+| 5 Invariants & edge cases | §6 |
+| 6 Benchmarks | §8 (filled with measured numbers only) |
+| 7 Trade-offs & 10× | §9, ADR consequences |
+| 8 AI audit log | running log in `docs/AI_AUDIT.md`, starting with: the earlier tooling claim corrected in §0 (Docker/pytest availability was overstated, then verified and corrected) |
+
+## 13. Phase plan
+
+| Phase | Deliverable | Gate |
+|-------|------------|------|
+| 0.5 ✅ | repo skeleton, tooling, domain types, all Protocols, pydantic config + loader + CLI | 222 tests pass; mypy --strict and ruff clean (build workspace) |
+| 1 | RNG/clock/ids, scheduler | unit tests, mypy --strict clean |
+| 2a ✅ | book events, limit order book, matching engine, fees, STP config | 306 tests + Hypothesis suite; 8/8 mutants caught |
+| 2b | synthetic source, validator, CSV source, SimVenue, latency | property tests for I-7/I-13 |
+| 3 | ledger, markouts, attribution, invariant monitor | property tests for I-4/I-10 |
+| 4 | fair value, vol, intensity, GLFT/AS/fixed, rounder, risk gate, kill switch | contract tests, I-1/2/3/9/11/12 |
+| 5 | adversaries, toxicity model + overlay, scenarios | scenario tests, detector precision/recall |
+| 6 | loop, composition root, CLI, reports, Dockerfile, Makefile | `make run` < 3 min, determinism test (I-8) |
+| 7 | bench + Monte Carlo, README, SUBMISSION.md | numbers reproduced from a clean checkout |

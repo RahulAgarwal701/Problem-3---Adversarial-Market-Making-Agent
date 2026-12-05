@@ -1,0 +1,16 @@
+# Everything on at high rates for load and invariant testing.
+[data]
+book_update_hz = 200.0
+jump_rate_hz = 0.5
+
+[adversaries.noise]
+rate_hz = 50.0
+
+[adversaries.informed]
+rate_hz = 5.0
+
+[adversaries.spoofer]
+enabled = true
+
+[adversaries.pusher]
+enabled = true
