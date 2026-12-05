@@ -132,7 +132,7 @@ def _replay(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_replay_with_adversaries_rejected(raw: dict[str, Any]) -> None:
-    with pytest.raises(ValidationError, match="adversaries require"):
+    with pytest.raises(ValidationError, match=r"require data\.kind"):
         AppConfig.model_validate(_replay(raw))
 
 
@@ -140,6 +140,9 @@ def test_replay_without_adversaries_accepted(raw: dict[str, Any]) -> None:
     data = _replay(raw)
     for adversary in data["adversaries"].values():
         adversary["enabled"] = False
+    with pytest.raises(ValidationError, match=r"require data\.kind"):
+        AppConfig.model_validate(data)  # background liquidity is still on
+    data["liquidity"]["enabled"] = False
     assert isinstance(AppConfig.model_validate(data).data, ReplayDataConfig)
 
 
@@ -152,4 +155,41 @@ def test_self_trade_policy_values(raw: dict[str, Any], policy: str) -> None:
 def test_unknown_self_trade_policy_rejected(raw: dict[str, Any]) -> None:
     raw["book"]["self_trade_prevention"] = "decrement"
     with pytest.raises(ValidationError, match="self_trade_prevention"):
+        AppConfig.model_validate(raw)
+
+
+def _regimes(raw: dict[str, Any]) -> list[dict[str, Any]]:
+    regimes: list[dict[str, Any]] = raw["data"]["regimes"]
+    return regimes
+
+
+def test_default_regimes_parse(raw: dict[str, Any]) -> None:
+    data = AppConfig.model_validate(raw).data
+    assert isinstance(data, SyntheticDataConfig)
+    assert [r.name for r in data.regimes] == ["calm", "volatile"]
+    assert data.regimes[0].next == {"volatile": 1.0}
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda r: _regimes(r)[1].update(name="calm"), "unique"),
+        (lambda r: r["data"].update(initial_regime="storm"), "initial_regime"),
+        (lambda r: _regimes(r)[0].update(next={"storm": 1.0}), "unknown next"),
+        (lambda r: _regimes(r)[0].update(next={"calm": 1.0}), "itself"),
+        (lambda r: _regimes(r)[0].update(next={}), "no next"),
+        (lambda r: _regimes(r)[0].update(next={"volatile": 0.0}), "greater than 0"),
+        (lambda r: _regimes(r)[0].update(vol_per_sqrt_s=-0.1), "greater than or equal"),
+        (lambda r: r["data"].update(regimes=[]), "at least 1"),
+    ],
+)
+def test_regime_validation(raw: dict[str, Any], mutate: Any, message: str) -> None:
+    mutate(raw)
+    with pytest.raises(ValidationError, match=message):
+        AppConfig.model_validate(raw)
+
+
+def test_momentum_halflives_ordered(raw: dict[str, Any]) -> None:
+    raw["adversaries"]["momentum"]["fast_halflife_s"] = 30.0
+    with pytest.raises(ValidationError, match="fast_halflife_s"):
         AppConfig.model_validate(raw)

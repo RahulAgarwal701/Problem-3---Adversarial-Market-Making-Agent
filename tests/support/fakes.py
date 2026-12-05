@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from mm.domain.book_events import BookEvent
 from mm.domain.errors import ClockRegressionError
-from mm.domain.orders import Fill, Order, Quote, QuoteIntent
+from mm.domain.orders import Fill, Quote, QuoteIntent
 from mm.domain.state import QuoteContext, RiskView
 from mm.domain.types import AgentId, Nanos, OrderId, Qty
 from mm.risk.base import Allow, RuleDecision
-from mm.sim.base import AdversaryView
+from mm.sim.base import Action, ExecReport, MarketUpdate
 
 
 class ScriptedRandom:
@@ -97,17 +98,63 @@ class AllowAllRule:
         return Allow()
 
 
-class PassiveAdversary:
+class IdleParticipant:
+    """Participant that never acts; implements every capability so it can be routed anything."""
+
     def __init__(self, agent_id: AgentId) -> None:
         self._id = agent_id
+        self.received: list[object] = []
 
     @property
     def agent_id(self) -> AgentId:
         return self._id
 
-    def on_market(self, view: AdversaryView) -> Sequence[Order]:
-        del view
+    def on_start(self, now: Nanos) -> Sequence[Action]:
+        del now
         return ()
+
+    def on_wakeup(self, now: Nanos, tag: str) -> Sequence[Action]:
+        self.received.append((now, tag))
+        return ()
+
+    def on_market_data(self, now: Nanos, update: MarketUpdate) -> Sequence[Action]:
+        self.received.append((now, update))
+        return ()
+
+    def on_exec_report(self, now: Nanos, report: ExecReport) -> Sequence[Action]:
+        self.received.append((now, report))
+        return ()
+
+    def on_latent(self, now: Nanos, price: float) -> Sequence[Action]:
+        self.received.append((now, price))
+        return ()
+
+
+class TableOracle:
+    """LatentPriceOracle backed by a fixed function of time (in seconds) for agent tests."""
+
+    def __init__(self, price: float, slope_per_s: float = 0.0) -> None:
+        self._price = price
+        self._slope = slope_per_s
+
+    def latent_fair(self, ts: Nanos) -> float:
+        return self._price + self._slope * ts / 1e9
+
+
+class RecordingObserver:
+    def __init__(self) -> None:
+        self.latent: list[tuple[int, float, str]] = []
+        self.book_events: list[tuple[int, object]] = []
+        self.updates: list[MarketUpdate] = []
+
+    def on_latent(self, ts: Nanos, price: float, regime: str) -> None:
+        self.latent.append((ts, price, regime))
+
+    def on_book_events(self, ts: Nanos, events: Sequence[BookEvent]) -> None:
+        self.book_events.extend((ts, e) for e in events)
+
+    def on_market_update(self, update: MarketUpdate) -> None:
+        self.updates.append(update)
 
 
 class RecordingFillListener:

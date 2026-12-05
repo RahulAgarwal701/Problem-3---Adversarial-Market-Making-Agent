@@ -1,9 +1,25 @@
-# Frequent latent jumps and a fast sniper: tests quote pulling and the latency window.
-[data]
+# Frequent jumps and a very fast sniper: tests quote pulling and the latency window.
+[[data.regimes]]
+name = "calm"
+drift_per_s = 0.0
+vol_per_sqrt_s = 0.0002
 jump_rate_hz = 0.2
-jump_mean_ticks = 6.0
+jump_mean_log = 0.0
+jump_std_log = 0.0006
+exit_rate_hz = 0.01
+next = { volatile = 1.0 }
+
+[[data.regimes]]
+name = "volatile"
+drift_per_s = 0.0
+vol_per_sqrt_s = 0.0006
+jump_rate_hz = 0.5
+jump_mean_log = 0.0
+jump_std_log = 0.0012
+exit_rate_hz = 0.05
+next = { calm = 1.0 }
 
 [adversaries.sniper]
 enabled = true
 latency_ns = 20_000
-jump_threshold_ticks = 2.0
+edge_ticks = 0.5

@@ -22,7 +22,17 @@ def _load(name: str) -> AppConfig:
 
 def test_expected_scenarios_exist() -> None:
     names = {p.stem for p in SCENARIOS}
-    assert {"calm", "toxic", "sniper", "spoof", "push", "stress", "replay_lobster"} <= names
+    expected = {
+        "calm",
+        "toxic",
+        "sniper",
+        "spoof",
+        "push",
+        "stress",
+        "replay_lobster",
+        "sample_data",
+    }
+    assert expected <= names
 
 
 @pytest.mark.parametrize("path", SCENARIOS, ids=lambda p: p.stem)
@@ -35,8 +45,10 @@ def test_calm_has_no_informed_flow_or_jumps() -> None:
     cfg = _load("calm")
     assert not cfg.adversaries.informed.enabled
     assert not cfg.adversaries.sniper.enabled
+    assert not cfg.adversaries.momentum.enabled
     assert isinstance(cfg.data, SyntheticDataConfig)
-    assert cfg.data.jump_rate_hz == 0.0
+    assert [r.name for r in cfg.data.regimes] == ["calm"]
+    assert all(r.jump_rate_hz == 0.0 and r.exit_rate_hz == 0.0 for r in cfg.data.regimes)
 
 
 def test_toxic_informed_dominates_noise() -> None:
@@ -61,10 +73,19 @@ def test_replay_scenario_switches_variant_and_disables_adversaries() -> None:
     cfg = _load("replay_lobster")
     assert isinstance(cfg.data, ReplayDataConfig)
     assert not cfg.adversaries.any_enabled()
+    assert not cfg.liquidity.enabled
+
+
+def test_sniper_scenario_jumps_more_than_default() -> None:
+    base, sniper = load_config(DEFAULT_CONFIG), _load("sniper")
+    assert isinstance(base.data, SyntheticDataConfig)
+    assert isinstance(sniper.data, SyntheticDataConfig)
+    for b, s in zip(base.data.regimes, sniper.data.regimes, strict=True):
+        assert s.jump_rate_hz > b.jump_rate_hz
 
 
 def test_replay_plus_adversary_is_rejected(tmp_path: Path) -> None:
     overlay = tmp_path / "bad.toml"
     overlay.write_text("[adversaries.sniper]\nenabled = true\n", encoding="utf-8")
-    with pytest.raises(ConfigError, match="adversaries require"):
+    with pytest.raises(ConfigError, match=r"require data\.kind"):
         load_config(DEFAULT_CONFIG, [SCENARIOS_DIR / "replay_lobster.toml", overlay])

@@ -22,13 +22,31 @@ self_trade_prevention = "cancel_resting"   # or "cancel_aggressor"
 
 [data]
 kind = "synthetic"
-s0_ticks = 10000
-sigma_ticks_sqrt_s = 0.5
+s0_ticks = 10000.0
+step_ms = 10                 # latent price grid; also the true-price feed cadence
+initial_regime = "calm"
+
+# Log-space GBM + Merton jumps per regime; regimes switch as a continuous-time Markov chain.
+# vol_per_sqrt_s = 0.0002 at 10,000 ticks is about 2 ticks per sqrt(second).
+[[data.regimes]]
+name = "calm"
+drift_per_s = 0.0
+vol_per_sqrt_s = 0.0002
 jump_rate_hz = 0.02
-jump_mean_ticks = 8.0
-book_update_hz = 20.0
-base_spread_ticks = 2
-background_qty = 50
+jump_mean_log = 0.0
+jump_std_log = 0.0008
+exit_rate_hz = 0.01          # mean stay 100 s
+next = { volatile = 1.0 }
+
+[[data.regimes]]
+name = "volatile"
+drift_per_s = 0.0
+vol_per_sqrt_s = 0.0006
+jump_rate_hz = 0.1
+jump_mean_log = 0.0
+jump_std_log = 0.0015
+exit_rate_hz = 0.05          # mean stay 20 s
+next = { calm = 1.0 }
 
 [latency]
 agent_market_data_ns = 200_000
@@ -36,11 +54,21 @@ agent_order_entry_ns = 300_000
 agent_fill_report_ns = 200_000
 jitter_ns = 50_000
 
+[liquidity]
+enabled = true
+latency_ns = 200_000
+half_spread_ticks = 2
+levels = 3
+level_step_ticks = 1
+qty_per_level = 20
+requote_threshold_ticks = 1.0
+
 [adversaries.noise]
 enabled = true
 rate_hz = 5.0
 min_qty = 1
 max_qty = 5
+max_slippage_ticks = 2
 latency_ns = 1_000_000
 
 [adversaries.informed]
@@ -52,11 +80,22 @@ horizon_s = 5.0
 signal_noise_ticks = 1.0
 threshold_ticks = 1.0
 
+[adversaries.momentum]
+enabled = true
+rate_hz = 1.0
+qty = 3
+latency_ns = 1_000_000
+fast_halflife_s = 2.0
+slow_halflife_s = 20.0
+threshold_ticks = 1.5
+cooldown_s = 5.0
+max_slippage_ticks = 1
+
 [adversaries.sniper]
 enabled = true
 qty = 5
 latency_ns = 50_000
-jump_threshold_ticks = 3.0
+edge_ticks = 1.0
 
 [adversaries.spoofer]
 enabled = false

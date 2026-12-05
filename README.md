@@ -2,7 +2,7 @@
 
 An automated market maker that earns the spread on uninformed flow while staying resilient to adverse selection and toxic order flow: informed traders, latency snipers, spoofers and inventory pushers. Built as an event-driven simulator with integer-tick prices, seeded determinism and strict SOLID/dependency injection.
 
-> **Status: skeleton (Phase 0.5).** Interfaces, domain model, configuration and tooling are in place and tested. `mm run` currently validates the config and writes a deterministic run manifest; the simulation is wired in Phase 6. Design: [`docs/DESIGN.md`](docs/DESIGN.md).
+> **Status: Phase 2b.** Done and tested: domain model, order book and matching engine, and a deterministic event-driven exchange simulator (latency, regime-switching jump GBM, noise / informed / momentum / sniper traders, background liquidity). `mm run` simulates the market end to end (~2 s for 600 simulated seconds). The market-making strategy plugs in at Phase 4. Design: [`docs/DESIGN.md`](docs/DESIGN.md).
 
 ## Quick start
 
@@ -16,7 +16,7 @@ make lint test     # ruff, mypy --strict, pytest
 make run           # docker build + end-to-end run on sample data (< 3 min budget)
 ```
 
-Other targets: `make help`.
+Other targets: `make help`. Sample data (tape, true price, labelled trades) is committed in `data/sample/`; regenerate it with `make sample-data`.
 
 ## One-time pinning (why two steps are manual)
 

@@ -1,0 +1,4 @@
+# Short run used to (re)generate the committed sample data in data/sample/:
+#   uv run mm generate-data --config config/default.toml --scenario config/scenarios/sample_data.toml --out data/sample
+[run]
+duration_s = 60.0

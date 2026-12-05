@@ -218,6 +218,38 @@ Strategy naming: `naive` = fixed spread baseline; `avellaneda_stoikov` = AS benc
 
 **Measured (indicative only):** about 5 µs/op median (~200k ops/s), engine alone, random mix of submit/cancel/modify, CPython 3.13 in the build workspace. Part of that cost is validation in every event and fill constructor, a deliberate trade of speed for safety. Formal benchmarks come in Phase 7.
 
+### 3.4 Exchange simulator (implemented)
+
+**Loop.** One binary heap of future events keyed by `(ts, seq)`: price steps, latent-feed deliveries, wakeups, order arrivals, market-data deliveries and exec-report deliveries. Each event is processed to completion before the next. There is no wall clock, no threading and no global randomness, so a run is a pure function of config and seed (ADR-5, I-8).
+
+**Latency.** Every message between a participant and the exchange goes through `FifoLatencyModel`: `arrival = sent + base + U{0..jitter}`, raised to the previous arrival on the same (agent, channel). Like a TCP session, jitter can delay a message but never reorder it, so a cancel can't overtake its order. Jitter comes from a separate stream per agent.
+
+**True price.** Log-space GBM plus Merton jumps, with continuous-time Markov regime switching sampled on a 10 ms grid. Per step: possibly switch regime (probability `1 - e^(-q·dt)`), add `(μ - σ²/2)dt + σ√dt·Z`, add `Poisson(λ·dt)` normal log-jumps. Diffusion, jumps and regime switches use three independent streams. The path is pre-generated, which is what makes the informed trader's look-ahead possible.
+
+**Participants** (each implements only the capability ports it needs):
+
+| Agent | Sees | Does | Ports |
+|-------|------|------|-------|
+| Background maker | true price (privileged) | POST_ONLY ladder; re-quotes on moves ≥ threshold by **modifying each slot in place**, moving the side the price is heading towards first so it never crosses itself | Latent, ExecReport |
+| Noise | public book | Poisson arrivals, random side/size, marketable IOC | Wakeup, MarketData |
+| Informed | true price at `t + H` + N(0, σ²) | IOC when the signal clears the touch by ≥ threshold; limit capped at its edge | Wakeup, MarketData |
+| Momentum | public book | fast/slow time-decayed EWMA crossover of the mid, cooldown | Wakeup, MarketData |
+| Sniper | true price (privileged, 50 µs) | lifts/hits quotes stale by ≥ edge; fires once per book update | Latent, MarketData |
+
+**Information barrier (I-14).** Participants get public `MarketUpdate`s and their *own* fills, with counterparty labels masked. Observers (recorder, evaluation) get the labelled truth. A participant cannot cancel or modify another participant's order, and a foreign order id is answered exactly like an unknown one.
+
+**Measured (build workspace, CPython 3.13, indicative):** the default 600 s market (~318k events, ~3.2k trades) runs in about 2 s, far inside the `make run` budget.
+
+**Verification.**
+- Determinism: same seed gives byte-identical output, for 5 scenarios.
+- A different seed changes the output.
+- Separate processes with different `PYTHONHASHSEED` give byte-identical files.
+- Toggling or retuning participants leaves the price path unchanged.
+- Changing jump parameters moves neither the regime timing nor the non-jump diffusion steps.
+- Python 3.11 and 3.13 produce the same digest.
+- Every exchange operation in 5 scenarios × 2 STP policies passes the book audit, the never-crossed check and the event ledger, and no fill reaches a participant with an unmasked label.
+- Mutation check: 8 injected bugs (global RNG, shared jump/diffusion stream, seed ignoring the stream name, non-FIFO latency, unmasked labels, maker moving the wrong side first, informed ignoring the horizon, orders skipping latency) were all caught.
+
 ---
 
 ## 4. Abstract interfaces (Protocols)
@@ -439,7 +471,8 @@ If you download any of these, put them under `YUBI/data/raw/` (git-ignored) and 
 | 0.5 ✅ | repo skeleton, tooling, domain types, all Protocols, pydantic config + loader + CLI | 222 tests pass; mypy --strict and ruff clean (build workspace) |
 | 1 | RNG/clock/ids, scheduler | unit tests, mypy --strict clean |
 | 2a ✅ | book events, limit order book, matching engine, fees, STP config | 306 tests + Hypothesis suite; 8/8 mutants caught |
-| 2b | synthetic source, validator, CSV source, SimVenue, latency | property tests for I-7/I-13 |
+| 2b ✅ | event-driven exchange simulator, latency, regime-switching jump GBM, noise/informed/momentum/sniper + background maker, sample data | 425 tests; determinism and per-operation invariants; 8/8 mutants caught |
+| 2c | canonical CSV + LOBSTER replay sources, validator, replay venue | property tests for I-13 |
 | 3 | ledger, markouts, attribution, invariant monitor | property tests for I-4/I-10 |
 | 4 | fair value, vol, intensity, GLFT/AS/fixed, rounder, risk gate, kill switch | contract tests, I-1/2/3/9/11/12 |
 | 5 | adversaries, toxicity model + overlay, scenarios | scenario tests, detector precision/recall |

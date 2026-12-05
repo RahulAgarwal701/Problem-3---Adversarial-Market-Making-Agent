@@ -22,17 +22,27 @@ from mm.domain.types import (
 )
 from mm.metrics.base import FillListener
 from mm.risk.base import Allow, RiskRule
-from mm.sim.base import Adversary, AdversaryView
+from mm.sim.base import (
+    ExecReportListener,
+    LatentListener,
+    LatentPriceOracle,
+    MarketDataListener,
+    Participant,
+    SimulationObserver,
+    WakeupListener,
+)
 from mm.strategy.base import QuotingStrategy
 from tests.support.fakes import (
     AllowAllRule,
     CountingIds,
+    IdleParticipant,
     ManualClock,
-    PassiveAdversary,
     RecordingFillListener,
+    RecordingObserver,
     ScriptedRandom,
     ScriptedRngFactory,
     SymmetricStrategy,
+    TableOracle,
 )
 
 
@@ -82,11 +92,26 @@ def test_risk_rule_fake() -> None:
     assert rule.name == "allow_all"
 
 
-def test_adversary_fake() -> None:
-    adversary: Adversary = PassiveAdversary(AgentId("noise"))
-    view = AdversaryView(Nanos(0), None, None, None, None)
-    assert adversary.agent_id == "noise"
-    assert list(adversary.on_market(view)) == []
+def test_participant_fake_has_every_capability() -> None:
+    idle = IdleParticipant(AgentId("idle"))
+    participant: Participant = idle
+    assert participant.agent_id == "idle"
+    assert list(participant.on_start(Nanos(0))) == []
+    for capability in (
+        Participant,
+        WakeupListener,
+        MarketDataListener,
+        LatentListener,
+        ExecReportListener,
+    ):
+        assert isinstance(idle, capability)
+
+
+def test_oracle_and_observer_fakes() -> None:
+    oracle: LatentPriceOracle = TableOracle(100.0, slope_per_s=2.0)
+    assert oracle.latent_fair(Nanos(1_500_000_000)) == 103.0
+    observer: SimulationObserver = RecordingObserver()
+    observer.on_latent(Nanos(1), 100.0, "calm")
 
 
 def test_fill_listener_fake() -> None:

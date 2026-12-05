@@ -1,4 +1,4 @@
-# Real-data replay (no adversaries: historical prints are the flow).
+# Real-data replay (no simulated participants: historical prints are the flow).
 # Download a LOBSTER sample into data/raw/ first; see data/sample/README.md.
 [data]
 kind = "replay"
@@ -7,10 +7,16 @@ format = "lobster"
 price_divisor = 100
 max_rows = 2_000_000
 
+[liquidity]
+enabled = false
+
 [adversaries.noise]
 enabled = false
 
 [adversaries.informed]
+enabled = false
+
+[adversaries.momentum]
 enabled = false
 
 [adversaries.sniper]

@@ -56,6 +56,7 @@ class FlowLabel(Enum):
     EXOGENOUS = "exogenous"
     NOISE = "noise"
     INFORMED = "informed"
+    MOMENTUM = "momentum"
     SNIPER = "sniper"
     SPOOFER = "spoofer"
     PUSHER = "pusher"

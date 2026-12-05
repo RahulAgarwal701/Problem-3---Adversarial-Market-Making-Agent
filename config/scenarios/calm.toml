@@ -1,9 +1,22 @@
-# Uninformed flow only: the agent should earn the spread with small markouts.
+# Uninformed flow only, no jumps, one regime: the agent should earn the spread with small markouts.
+[data]
+initial_regime = "calm"
+
+[[data.regimes]]
+name = "calm"
+drift_per_s = 0.0
+vol_per_sqrt_s = 0.0002
+jump_rate_hz = 0.0
+jump_mean_log = 0.0
+jump_std_log = 0.0
+exit_rate_hz = 0.0
+next = {}
+
 [adversaries.informed]
 enabled = false
 
 [adversaries.sniper]
 enabled = false
 
-[data]
-jump_rate_hz = 0.0
+[adversaries.momentum]
+enabled = false

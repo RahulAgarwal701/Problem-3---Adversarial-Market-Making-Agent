@@ -59,15 +59,43 @@ class BookConfig(_Model):
 # ---------------------------------------------------------------- data
 
 
+class RegimeConfig(_Model):
+    """One regime of the latent price process (log-space GBM + Merton jumps)."""
+
+    name: NonEmptyStr
+    drift_per_s: float
+    vol_per_sqrt_s: NonNegFloat
+    jump_rate_hz: NonNegFloat
+    jump_mean_log: float
+    jump_std_log: NonNegFloat
+    exit_rate_hz: NonNegFloat
+    # TOML inline table -> dict; allow non-strict for the container only.
+    next: Annotated[dict[str, PosFloat], Field(strict=False)]
+
+
 class SyntheticDataConfig(_Model):
     kind: Literal["synthetic"]
-    s0_ticks: PosInt
-    sigma_ticks_sqrt_s: PosFloat
-    jump_rate_hz: NonNegFloat
-    jump_mean_ticks: NonNegFloat
-    book_update_hz: PosFloat
-    base_spread_ticks: PosInt
-    background_qty: PosInt
+    s0_ticks: PosFloat
+    step_ms: PosInt
+    initial_regime: NonEmptyStr
+    regimes: Annotated[tuple[RegimeConfig, ...], Field(min_length=1, strict=False)]
+
+    @model_validator(mode="after")
+    def _regimes_consistent(self) -> Self:
+        names = [r.name for r in self.regimes]
+        if len(set(names)) != len(names):
+            raise ValueError("regime names must be unique")
+        if self.initial_regime not in names:
+            raise ValueError(f"initial_regime {self.initial_regime!r} is not a defined regime")
+        for regime in self.regimes:
+            unknown = set(regime.next) - set(names)
+            if unknown:
+                raise ValueError(f"regime {regime.name!r}: unknown next regimes {sorted(unknown)}")
+            if regime.name in regime.next:
+                raise ValueError(f"regime {regime.name!r} cannot transition to itself")
+            if regime.exit_rate_hz > 0 and not regime.next:
+                raise ValueError(f"regime {regime.name!r} has exit_rate_hz > 0 but no next")
+        return self
 
 
 class ReplayDataConfig(_Model):
@@ -91,11 +119,24 @@ class LatencyConfig(_Model):
 # ---------------------------------------------------------------- adversaries
 
 
+class LiquidityConfig(_Model):
+    """Background maker: passive ladder around the true price, re-quoted on threshold moves."""
+
+    enabled: bool
+    latency_ns: NonNegInt
+    half_spread_ticks: PosInt
+    levels: PosInt
+    level_step_ticks: PosInt
+    qty_per_level: PosInt
+    requote_threshold_ticks: PosFloat
+
+
 class NoiseTraderConfig(_Model):
     enabled: bool
     rate_hz: PosFloat
     min_qty: PosInt
     max_qty: PosInt
+    max_slippage_ticks: NonNegInt
     latency_ns: NonNegInt
 
     @model_validator(mode="after")
@@ -115,11 +156,30 @@ class InformedTraderConfig(_Model):
     threshold_ticks: NonNegFloat
 
 
+class MomentumTraderConfig(_Model):
+    enabled: bool
+    rate_hz: PosFloat
+    qty: PosInt
+    latency_ns: NonNegInt
+    fast_halflife_s: PosFloat
+    slow_halflife_s: PosFloat
+    threshold_ticks: PosFloat
+    cooldown_s: NonNegFloat
+    max_slippage_ticks: NonNegInt
+
+    @model_validator(mode="after")
+    def _fast_below_slow(self) -> Self:
+        if self.fast_halflife_s >= self.slow_halflife_s:
+            raise ValueError("fast_halflife_s must be < slow_halflife_s")
+        return self
+
+
 class SniperConfig(_Model):
     enabled: bool
     qty: PosInt
     latency_ns: NonNegInt
-    jump_threshold_ticks: PosFloat
+    edge_ticks: PosFloat
+    """Fire when the true price is beyond a resting quote by at least this many ticks."""
 
 
 class SpooferConfig(_Model):
@@ -143,6 +203,7 @@ class PusherConfig(_Model):
 class AdversariesConfig(_Model):
     noise: NoiseTraderConfig
     informed: InformedTraderConfig
+    momentum: MomentumTraderConfig
     sniper: SniperConfig
     spoofer: SpooferConfig
     pusher: PusherConfig
@@ -150,7 +211,14 @@ class AdversariesConfig(_Model):
     def any_enabled(self) -> bool:
         return any(
             adv.enabled
-            for adv in (self.noise, self.informed, self.sniper, self.spoofer, self.pusher)
+            for adv in (
+                self.noise,
+                self.informed,
+                self.momentum,
+                self.sniper,
+                self.spoofer,
+                self.pusher,
+            )
         )
 
 
@@ -290,6 +358,7 @@ class AppConfig(_Model):
     book: BookConfig
     data: DataConfig
     latency: LatencyConfig
+    liquidity: LiquidityConfig
     adversaries: AdversariesConfig
     signals: SignalsConfig
     strategy: StrategyConfig
@@ -299,6 +368,9 @@ class AppConfig(_Model):
 
     @model_validator(mode="after")
     def _adversaries_need_simulated_venue(self) -> Self:
-        if isinstance(self.data, ReplayDataConfig) and self.adversaries.any_enabled():
-            raise ValueError("adversaries require data.kind = 'synthetic' (replay has no venue)")
+        simulated = self.adversaries.any_enabled() or self.liquidity.enabled
+        if isinstance(self.data, ReplayDataConfig) and simulated:
+            raise ValueError(
+                "adversaries and liquidity require data.kind = 'synthetic' (replay has no venue)"
+            )
         return self
