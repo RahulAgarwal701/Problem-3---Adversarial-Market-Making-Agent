@@ -15,9 +15,16 @@ from typing import Final
 from mm.book.fees import PerLotFeeSchedule
 from mm.book.matching import PriceTimeMatchingEngine, SelfTradePolicy
 from mm.book.order_book import LimitOrderBook
-from mm.config.schema import AppConfig, SyntheticDataConfig
+from mm.config.schema import (
+    AppConfig,
+    AvellanedaStoikovConfig,
+    NaiveStrategyConfig,
+    SyntheticDataConfig,
+)
 from mm.domain.protocols import IdGenerator, RngFactory
 from mm.domain.types import NANOS_PER_MILLI, NANOS_PER_SECOND, AgentId, FlowLabel, Nanos
+from mm.signals.base import VolatilityEstimator
+from mm.signals.volatility import EwmaVolatility
 from mm.sim.adversaries.informed import InformedTrader
 from mm.sim.adversaries.momentum import MomentumTrader
 from mm.sim.adversaries.noise import NoiseTrader
@@ -32,6 +39,9 @@ from mm.sim.rng import StreamRngFactory
 from mm.sim.scheduler import HeapScheduler
 from mm.sim.sources.synthetic import LatentPath, Regime, RegimeSwitchingJumpGBM
 from mm.sim.venue import SimulatedExchange
+from mm.strategy.avellaneda_stoikov import AvellanedaStoikovQuoter
+from mm.strategy.base import QuotingStrategy
+from mm.strategy.naive import NaiveSymmetricQuoter
 
 LIQUIDITY: Final = AgentId("liquidity")
 NOISE: Final = AgentId("noise")
@@ -204,3 +214,32 @@ def build_simulation(
 ) -> EventLoopSimulator:
     parts = build_market(config)
     return assemble(config, parts, SimulatedExchange(parts.engine), observers)
+
+
+def build_strategy(config: AppConfig) -> QuotingStrategy:
+    """The configured quoting strategy. Its inventory limit is the risk limit (the risk gate
+    enforces the same bound again, including resting orders)."""
+    strategy = config.strategy
+    limit = config.risk.max_position
+    if isinstance(strategy, NaiveStrategyConfig):
+        return NaiveSymmetricQuoter(
+            half_spread_ticks=float(strategy.half_spread_ticks),
+            qty=strategy.qty,
+            max_inventory=limit,
+        )
+    if isinstance(strategy, AvellanedaStoikovConfig):
+        return AvellanedaStoikovQuoter(
+            gamma=strategy.gamma,
+            horizon_end_ns=_seconds_to_ns(strategy.horizon_s),
+            qty=strategy.qty,
+            min_half_spread_ticks=strategy.min_half_spread_ticks,
+            max_inventory=limit,
+        )
+    raise NotImplementedError("the adaptive strategy (GLFT + toxicity overlay) arrives in Phase 4")
+
+
+def build_volatility(config: AppConfig) -> VolatilityEstimator:
+    vol = config.signals.volatility
+    return EwmaVolatility(
+        halflife_ns=_seconds_to_ns(vol.halflife_s), floor_ticks_sqrt_s=vol.floor_ticks_sqrt_s
+    )

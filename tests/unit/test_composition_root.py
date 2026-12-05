@@ -6,11 +6,20 @@ from pathlib import Path
 
 import pytest
 
-from mm.composition_root import build_latent_path, build_simulation
+from mm.composition_root import (
+    build_latent_path,
+    build_simulation,
+    build_strategy,
+    build_volatility,
+)
 from mm.config import AppConfig, load_config
 from mm.config.schema import SyntheticDataConfig
+from mm.domain.types import Nanos
 from mm.sim.recording import TapeRecorder
 from mm.sim.rng import StreamRngFactory
+from mm.strategy.avellaneda_stoikov import AvellanedaStoikovQuoter
+from mm.strategy.naive import NaiveSymmetricQuoter
+from tests.support.contexts import make_ctx
 from tests.support.fakes import RecordingObserver
 from tests.support.paths import DEFAULT_CONFIG, SCENARIOS_DIR
 
@@ -59,3 +68,40 @@ def test_replay_is_not_wired_yet() -> None:
     config = load_config(DEFAULT_CONFIG, [SCENARIOS_DIR / "replay_lobster.toml"])
     with pytest.raises(NotImplementedError, match="Phase 2b"):
         build_simulation(config, [])
+
+
+def _with(tmp_path: Path, body: str) -> AppConfig:
+    overlay = tmp_path / "strategy.toml"
+    overlay.write_text(body, encoding="utf-8")
+    return load_config(DEFAULT_CONFIG, [overlay])
+
+
+def test_build_naive_strategy(tmp_path: Path) -> None:
+    config = _with(tmp_path, '[strategy]\nkind = "naive"\nhalf_spread_ticks = 2\nqty = 3\n')
+    strategy = build_strategy(config)
+    assert isinstance(strategy, NaiveSymmetricQuoter)
+    intent = strategy.target(make_ctx(position=config.risk.max_position))
+    assert intent is not None
+    assert intent.bid_qty == 0  # inventory limit comes from risk.max_position
+
+
+def test_build_avellaneda_stoikov_strategy(tmp_path: Path) -> None:
+    config = _with(
+        tmp_path,
+        '[strategy]\nkind = "avellaneda_stoikov"\ngamma = 0.1\nhorizon_s = 60.0\nqty = 2\n'
+        "min_half_spread_ticks = 0.5\n",
+    )
+    strategy = build_strategy(config)
+    assert isinstance(strategy, AvellanedaStoikovQuoter)
+    assert strategy.time_to_horizon_s(Nanos(0)) == 60.0
+
+
+def test_adaptive_strategy_not_wired_yet() -> None:
+    with pytest.raises(NotImplementedError, match="Phase 4"):
+        build_strategy(load_config(DEFAULT_CONFIG))
+
+
+def test_build_volatility_from_config() -> None:
+    config = load_config(DEFAULT_CONFIG)
+    vol = build_volatility(config)
+    assert vol.sigma() == config.signals.volatility.floor_ticks_sqrt_s

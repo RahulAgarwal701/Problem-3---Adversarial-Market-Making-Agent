@@ -1,6 +1,6 @@
 # YUBI — Adversarial Market-Making Agent: Design Document
 
-Status: **v0.2 (skeleton phase)** · Owner: Rahul Agarwal · Date: 2026-12-06 · Problem 3
+Status: **v0.3** · Owner: Rahul Agarwal · Date: 2026-12-06 · Problem 3
 
 v0.2 changes: adopted the challenge's suggested package layout (§3.1); config moved to pydantic (A-5); VPIN added as a toxicity input (ADR-4); Protocol signatures now live in code (§4).
 
@@ -250,6 +250,26 @@ Strategy naming: `naive` = fixed spread baseline; `avellaneda_stoikov` = AS benc
 - Every exchange operation in 5 scenarios × 2 STP policies passes the book audit, the never-crossed check and the event ledger, and no fill reaches a participant with an unmasked label.
 - Mutation check: 8 injected bugs (global RNG, shared jump/diffusion stream, seed ignoring the stream name, non-FIFO latency, unmasked labels, maker moving the wrong side first, informed ignoring the horizon, orders skipping latency) were all caught.
 
+### 3.5 Quoting strategies and volatility (implemented)
+
+**Contract (`QuotingStrategy`).** A pure function of `QuoteContext`. It outputs float ticks (rounding is elsewhere, I-1). It's inventory-safe: a full fill of either side can never push `|q|` past the limit, and at the limit the inventory-adding side is absent. It's well-formed: a side has a price iff it has a size, and `bid < ask`. One contract suite checks every implementation on 3,000 random contexts each (Liskov).
+
+**Implementations.**
+- `NaiveSymmetricQuoter`: `fair ± h`, constant size, no skew. The baseline.
+- `AvellanedaStoikovQuoter`: centre `r = s − qγσ²τ`, width `Δ = γσ²τ + (2/γ)ln(1+γ/k)`, half-width floored at `min_half_spread_ticks`, `τ = max(T_end − t, 0)`. The docstring derives it in four steps: the frozen-inventory value, indifference prices, the HJB first-order condition, and the closed form. Two tests check the derivation numerically rather than trusting the algebra: (a) `r^b`, `r^a` leave the frozen-inventory value unchanged; (b) the optimal distance matches a brute-force maximisation of the HJB term.
+- `capped_sizes`: bid ≤ `Q − q`, ask ≤ `Q + q`, with `Q = risk.max_position`.
+
+**Edge cases (tested):**
+- σ = 0: `r = s` for every q, width `(2/γ)ln(1+γ/k)`. A known AS limitation; the inventory cap is what protects the book.
+- At max inventory: the inventory-adding side is dropped, and a partial size is quoted near the limit.
+- τ→0 and after the horizon: skew and width converge continuously to the intensity-only spread; τ is clamped at 0.
+- γ→0: width → `2/k` (`log1p` keeps precision).
+- The min-spread floor binds around `r`, not around `s`.
+
+**Volatility (`EwmaVolatility`).** EWMA of the variance rate `(ΔS)²/Δt`, weighted by elapsed time (`α = 1 − 2^(−Δt/H)`). Bias-corrected by the accumulated weight (exact on a constant-rate tape after a single sample), floored, and safe with same-timestamp updates and irregular sampling. Tests: recovers σ = 2.5 within 3% from irregular samples; tracks a 1→4 ticks/√s shift within 20% after ten half-lives.
+
+**Mutation check:** 10 injected bugs (skew sign, `ln(1+k/γ)`, unsquared σ, floor as min, τ ignoring the horizon, off-by-one inventory cap, no bias correction, decay ignoring Δt, rate not divided by Δt, same-timestamp overwrite) were all caught.
+
 ---
 
 ## 4. Abstract interfaces (Protocols)
@@ -416,7 +436,7 @@ Empty data; single event; one-sided book (no bid); crossed/locked input book; ze
 
 ### ADR-3 — GLFT as primary quoting model (vs Avellaneda–Stoikov)
 - **Context.** Need inventory-aware optimal quotes with risk limits.
-- **AS (2008).** Reservation price `r = S − q·γ·σ²·(T−t)`; total spread `γσ²(T−t) + (2/γ)·ln(1 + γ/k)`. Requires a terminal horizon `T`: quotes depend on time-to-close, spreads collapse as `t→T`, and there is no inventory bound in the solution.
+- **AS (2008).** Reservation price `r = S − q·γ·σ²·(T−t)`; total spread `γσ²(T−t) + (2/γ)·ln(1 + γ/k)`. Requires a terminal horizon `T`: quotes depend on time-to-close. As `t→T` the inventory-risk term `γσ²(T−t)` and the skew vanish, so the spread shrinks to the intensity term `(2/γ)·ln(1+γ/k)` (it does **not** collapse to zero; corrected in v0.3). There is no inventory bound in the solution, and with `σ = 0` there is no skew at all. Implemented in `strategy/avellaneda_stoikov.py`, with the full HJB derivation in its docstring.
 - **GLFT (Guéant–Lehalle–Fernandez-Tapia 2013; closed-form approximation Guéant 2017).** Infinite-horizon, stationary quotes with explicit inventory constraints. Approximate form with unit lot (to be verified, U-3):
   `c1 = (1/γ)·ln(1 + γ/k)`, `c2 = sqrt( (γσ²)/(2Ak) · (1 + γ/k)^(1 + k/γ) )`,
   `δ_bid(q) = c1 + (q + ½)·c2`, `δ_ask(q) = c1 − (q − ½)·c2` ⇒ half-spread `c1 + c2/2`, skew `−q·c2`.
@@ -473,6 +493,7 @@ If you download any of these, put them under `YUBI/data/raw/` (git-ignored) and 
 | 2a ✅ | book events, limit order book, matching engine, fees, STP config | 306 tests + Hypothesis suite; 8/8 mutants caught |
 | 2b ✅ | event-driven exchange simulator, latency, regime-switching jump GBM, noise/informed/momentum/sniper + background maker, sample data | 425 tests; determinism and per-operation invariants; 8/8 mutants caught |
 | 2c | canonical CSV + LOBSTER replay sources, validator, replay venue | property tests for I-13 |
+| 4a ✅ | QuotingStrategy contract, naive quoter, Avellaneda–Stoikov, EWMA volatility | 475 tests; 10/10 mutants caught |
 | 3 | ledger, markouts, attribution, invariant monitor | property tests for I-4/I-10 |
 | 4 | fair value, vol, intensity, GLFT/AS/fixed, rounder, risk gate, kill switch | contract tests, I-1/2/3/9/11/12 |
 | 5 | adversaries, toxicity model + overlay, scenarios | scenario tests, detector precision/recall |

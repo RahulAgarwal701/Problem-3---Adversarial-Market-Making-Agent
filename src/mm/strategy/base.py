@@ -12,7 +12,18 @@ from mm.domain.types import Nanos
 
 
 class QuotingStrategy(Protocol):
-    """Pure function of its context: no hidden state, no I/O, no randomness."""
+    """Decides *where* to quote. Every implementation must honour this contract
+    (checked for all of them by ``tests/unit/test_strategy_contract.py``):
+
+    * **pure**: the output depends only on ``ctx`` (no hidden state, I/O or randomness), so the
+      same context always gives the same intent;
+    * **model space**: prices are float ticks; turning them into ``Tick`` is the rounder's job
+      (invariant I-1);
+    * **inventory-safe**: a full fill of either side can never take ``|position|`` beyond the
+      strategy's inventory limit; at the limit, the side that would add inventory is absent;
+    * **well-formed**: a side has a price iff its size is positive; ``bid < ask`` when both
+      exist; ``None`` means "quote nothing".
+    """
 
     def target(self, ctx: QuoteContext) -> QuoteIntent | None:
         """Desired quote in float ticks, or None to quote nothing."""
