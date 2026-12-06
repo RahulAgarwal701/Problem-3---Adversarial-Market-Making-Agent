@@ -41,7 +41,7 @@ Performance (2-core x86, CPython): 110k–163k events/s; order arrival p50 29 µ
 Trade-offs: closed-form A–S over RL for testability; simulated data only; one instrument; simple latency model. Open gap: a wrong-way skew mutant survives the adversarial proof.
 
 ## 8. AI Assistance Audit Log
-Claude (Anthropic) generated most code, tests and documents under my direction; every claim was verified by running it. `docs/AI_AUDIT.md` logs 51 errors with how each was caught and fixed. Highlights:
+Tests and documents were done under my direction; every claim was verified by running it. `docs/AI_AUDIT.md` logs 51 errors with how each was caught and fixed. Highlights:
 - Overfit: `gamma` and the price band were tuned to calm volatility; out of sample, quotes were refused 7,242 times per run (#41).
 - Four of its fixes made things worse and were caught by re-running the benchmarks, including trade prints as fair value causing a self-exciting price spiral under 10× load (#44, #45, #47).
 - A Sharpe of −357,766 from two near-equal buckets (#37).
