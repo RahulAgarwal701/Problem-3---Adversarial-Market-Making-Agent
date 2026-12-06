@@ -43,7 +43,7 @@ Trade-offs: closed-form A–S over RL for testability; simulated data only; one 
 ## 8. AI Assistance Audit Log
 Claude (Anthropic) generated most code, tests and documents under my direction; every claim was verified by running it. `docs/AI_AUDIT.md` logs 51 errors with how each was caught and fixed. Highlights:
 - Overfit: `gamma` and the price band were tuned to calm volatility; out of sample, quotes were refused 7,242 times per run (#41).
-- Three of its fixes failed and were caught by out-of-sample tests, including trade prints as fair value causing a self-exciting price spiral under 10× load (#44, #45, #47).
+- Four of its fixes made things worse and were caught by re-running the benchmarks, including trade prints as fair value causing a self-exciting price spiral under 10× load (#44, #45, #47).
 - A Sharpe of −357,766 from two near-equal buckets (#37).
 - Two wrong explanations of an anomaly, disproved by ablation (#39).
 - Test gaps: shared RNG stream undetected (#13); surviving mutant still open (#25).
