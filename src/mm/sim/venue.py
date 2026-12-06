@@ -5,7 +5,8 @@ Responsibilities beyond the engine:
   exactly like an unknown one, so order ids leak nothing). Submitting under another owner's
   name is a programming error and raises.
 * **Market data**: one public ``MarketUpdate`` per operation that printed trades or changed the
-  top of book (no update for no-ops such as rejects or deep-book changes).
+  top of book (no update for no-ops such as rejects or deep-book changes). Each update carries
+  the top ``depth_levels`` levels per side.
 * **Private reports**: each owner gets its own fills and order events only. Fill counterparty
   labels are masked (``FlowLabel.EXOGENOUS``) so no participant learns who is informed (I-14).
 """
@@ -27,7 +28,7 @@ from mm.domain.book_events import (
 from mm.domain.errors import MMError
 from mm.domain.events import BookTop
 from mm.domain.orders import Fill
-from mm.domain.types import AgentId, FlowLabel, Nanos
+from mm.domain.types import AgentId, FlowLabel, Nanos, Side, require_int
 from mm.sim.base import Cancel, ExchangeOutcome, ExecReport, MarketUpdate, Modify, OrderAction
 
 
@@ -40,8 +41,10 @@ def _mask(fill: Fill) -> Fill:
 
 
 class SimulatedExchange:
-    def __init__(self, engine: MatchingEngine) -> None:
+    def __init__(self, engine: MatchingEngine, *, depth_levels: int) -> None:
+        require_int("depth_levels", depth_levels, minimum=1)
         self._engine = engine
+        self._depth = depth_levels
         self._last_top: tuple[object, object] = (None, None)
 
     def apply(self, owner: AgentId, action: OrderAction, ts: Nanos) -> ExchangeOutcome:
@@ -82,4 +85,10 @@ class SimulatedExchange:
         self._last_top = (bid, ask)
         if not trades and not changed:
             return None
-        return MarketUpdate(ts, BookTop(ts, bid, ask), trades)
+        return MarketUpdate(
+            ts,
+            BookTop(ts, bid, ask),
+            trades,
+            book.depth(Side.BID, self._depth),
+            book.depth(Side.ASK, self._depth),
+        )

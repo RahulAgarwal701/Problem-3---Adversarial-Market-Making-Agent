@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from mm.composition_root import (
+    MARKET_MAKER,
+    build_defended_strategy,
     build_latent_path,
     build_simulation,
     build_strategy,
@@ -15,10 +17,12 @@ from mm.composition_root import (
 from mm.config import AppConfig, load_config
 from mm.config.schema import SyntheticDataConfig
 from mm.domain.types import Nanos
+from mm.metrics.adverse_selection import FillCollector
 from mm.sim.recording import TapeRecorder
 from mm.sim.rng import StreamRngFactory
 from mm.strategy.avellaneda_stoikov import AvellanedaStoikovQuoter
 from mm.strategy.naive import NaiveSymmetricQuoter
+from mm.strategy.overlay import ToxicityOverlay
 from tests.support.contexts import make_ctx
 from tests.support.fakes import RecordingObserver
 from tests.support.paths import DEFAULT_CONFIG, SCENARIOS_DIR
@@ -52,7 +56,9 @@ def test_disabled_participants_are_absent(tmp_path: Path) -> None:
     extra = "\n".join(
         f"[adversaries.{n}]\nenabled = false" for n in ("noise", "informed", "momentum", "sniper")
     )
-    config = short(tmp_path, extra + "\n[liquidity]\nenabled = false\n")
+    config = short(
+        tmp_path, extra + "\n[liquidity]\nenabled = false\n[market_maker]\nenabled = false\n"
+    )
     result = build_simulation(config, [TapeRecorder()]).run()
     assert set(result.counts) == {"PriceStep"}
 
@@ -96,12 +102,28 @@ def test_build_avellaneda_stoikov_strategy(tmp_path: Path) -> None:
     assert strategy.time_to_horizon_s(Nanos(0)) == 60.0
 
 
-def test_adaptive_strategy_not_wired_yet() -> None:
+def test_adaptive_strategy_not_wired_yet(tmp_path: Path) -> None:
+    config = _with(
+        tmp_path,
+        '[strategy]\nkind = "adaptive"\ngamma = 0.1\nqty = 1\nmin_half_spread_ticks = 1.0\n',
+    )
     with pytest.raises(NotImplementedError, match="Phase 4"):
-        build_strategy(load_config(DEFAULT_CONFIG))
+        build_strategy(config)
 
 
 def test_build_volatility_from_config() -> None:
     config = load_config(DEFAULT_CONFIG)
     vol = build_volatility(config)
     assert vol.sigma() == config.signals.volatility.floor_ticks_sqrt_s
+
+
+def test_market_maker_participates_by_default(tmp_path: Path) -> None:
+    collector = FillCollector(MARKET_MAKER)
+    build_simulation(_with(tmp_path, "[run]\nduration_s = 30.0\n"), [collector]).run()
+    assert collector.fills, "the market maker should trade in the default market"
+
+
+def test_defense_toggle_wraps_strategy(tmp_path: Path) -> None:
+    assert isinstance(build_defended_strategy(load_config(DEFAULT_CONFIG)), ToxicityOverlay)
+    plain = _with(tmp_path, "[defense]\nenabled = false\n")
+    assert isinstance(build_defended_strategy(plain), AvellanedaStoikovQuoter)

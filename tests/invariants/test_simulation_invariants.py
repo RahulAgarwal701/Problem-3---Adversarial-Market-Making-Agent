@@ -27,7 +27,8 @@ def test_every_operation_keeps_invariants(tmp_path: Path, scenario: str, policy:
     layers = [] if scenario == "default" else [SCENARIOS_DIR / f"{scenario}.toml"]
     config = load_config(DEFAULT_CONFIG, [*layers, overlay])
     parts = build_market(config)
-    checked = CheckedExchange(SimulatedExchange(parts.engine), parts.book)
+    exchange = SimulatedExchange(parts.engine, depth_levels=config.book.market_data_depth)
+    checked = CheckedExchange(exchange, parts.book)
     observer = RecordingObserver()
     result = assemble(config, parts, checked, [observer]).run()
 

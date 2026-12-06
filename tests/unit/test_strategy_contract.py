@@ -12,6 +12,7 @@ from mm.strategy.avellaneda_stoikov import AvellanedaStoikovQuoter
 from mm.strategy.base import QuotingStrategy
 from mm.strategy.inventory import capped_sizes
 from mm.strategy.naive import NaiveSymmetricQuoter
+from mm.strategy.overlay import ToxicityOverlay
 from tests.support.contexts import make_ctx
 
 SEC = 1_000_000_000
@@ -32,6 +33,20 @@ FACTORIES: dict[str, Callable[[], QuotingStrategy]] = {
         qty=QTY,
         min_half_spread_ticks=0.0,
         max_inventory=MAX_INV,
+    ),
+    "as+defense": lambda: ToxicityOverlay(
+        AvellanedaStoikovQuoter(
+            gamma=0.1,
+            horizon_end_ns=60 * SEC,
+            qty=QTY,
+            min_half_spread_ticks=0.5,
+            max_inventory=MAX_INV,
+        ),
+        widen_max_mult=5.0,
+        size_shrink_max=0.5,
+        skew_per_bias_ticks=5.0,
+        pull_level=0.8,
+        pull_side_bias=0.5,
     ),
 }
 
@@ -61,6 +76,8 @@ def test_contract_on_random_contexts(name: str) -> None:
             k=rng.uniform(0.05, 5.0),
             position=rng.randint(-MAX_INV - 3, MAX_INV + 3),
             now=rng.randint(0, 120 * SEC),
+            level=rng.choice([0.0, rng.random()]),
+            bias=rng.uniform(-1.0, 1.0),
         )
         intent = strategy.target(ctx)
         assert intent == strategy.target(ctx), "strategies must be pure"

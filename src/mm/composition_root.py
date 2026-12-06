@@ -22,9 +22,20 @@ from mm.config.schema import (
     SyntheticDataConfig,
 )
 from mm.domain.protocols import IdGenerator, RngFactory
+from mm.domain.state import IntensityParams
 from mm.domain.types import NANOS_PER_MILLI, NANOS_PER_SECOND, AgentId, FlowLabel, Nanos
+from mm.risk.gate import RiskManager
+from mm.risk.kill_switch import DrawdownKillSwitch
+from mm.risk.ledger import ExposureLedger
+from mm.risk.limits import NotionalLimit, OrderSizeLimit, PositionLimit, PriceBand
+from mm.risk.pretrade import OrderRateLimit, SelfCrossPrevention, StaleDataGuard
 from mm.signals.base import VolatilityEstimator
+from mm.signals.fair_value import MicropriceFairValue
+from mm.signals.markout import FifoMarkoutTracker
+from mm.signals.ofi import OrderFlowImbalance
+from mm.signals.toxicity import CompositeToxicity
 from mm.signals.volatility import EwmaVolatility
+from mm.signals.vpin import Vpin
 from mm.sim.adversaries.informed import InformedTrader
 from mm.sim.adversaries.momentum import MomentumTrader
 from mm.sim.adversaries.noise import NoiseTrader
@@ -34,20 +45,26 @@ from mm.sim.ids import SequentialIds
 from mm.sim.latency import FifoLatencyModel, LatencyProfile
 from mm.sim.liquidity import BackgroundMaker
 from mm.sim.loop import EventLoopSimulator
+from mm.sim.market_maker import MarketMakerParticipant
 from mm.sim.order_factory import OrderFactory
+from mm.sim.risk_gate import RiskGatedParticipant
 from mm.sim.rng import StreamRngFactory
 from mm.sim.scheduler import HeapScheduler
 from mm.sim.sources.synthetic import LatentPath, Regime, RegimeSwitchingJumpGBM
 from mm.sim.venue import SimulatedExchange
+from mm.strategy.agent import MarketMakingAgent
 from mm.strategy.avellaneda_stoikov import AvellanedaStoikovQuoter
 from mm.strategy.base import QuotingStrategy
 from mm.strategy.naive import NaiveSymmetricQuoter
+from mm.strategy.overlay import ToxicityOverlay
+from mm.strategy.rounding import ConservativeTickRounder
 
 LIQUIDITY: Final = AgentId("liquidity")
 NOISE: Final = AgentId("noise")
 INFORMED: Final = AgentId("informed")
 MOMENTUM: Final = AgentId("momentum")
 SNIPER: Final = AgentId("sniper")
+MARKET_MAKER: Final = AgentId("mm")
 
 
 def _seconds_to_ns(seconds: float) -> int:
@@ -158,6 +175,14 @@ def _participants(
             ),
             adv.sniper.latency_ns,
         )
+    if config.market_maker.enabled:
+        lat = config.latency
+        participants.append(
+            RiskGatedParticipant(build_market_maker(config, ids), build_risk(config))
+        )
+        profiles[MARKET_MAKER] = LatencyProfile(
+            lat.agent_market_data_ns, lat.agent_order_entry_ns, lat.agent_fill_report_ns
+        )
     return participants, profiles
 
 
@@ -213,7 +238,8 @@ def build_simulation(
     config: AppConfig, observers: Sequence[SimulationObserver]
 ) -> EventLoopSimulator:
     parts = build_market(config)
-    return assemble(config, parts, SimulatedExchange(parts.engine), observers)
+    exchange = SimulatedExchange(parts.engine, depth_levels=config.book.market_data_depth)
+    return assemble(config, parts, exchange, observers)
 
 
 def build_strategy(config: AppConfig) -> QuotingStrategy:
@@ -241,5 +267,80 @@ def build_strategy(config: AppConfig) -> QuotingStrategy:
 def build_volatility(config: AppConfig) -> VolatilityEstimator:
     vol = config.signals.volatility
     return EwmaVolatility(
-        halflife_ns=_seconds_to_ns(vol.halflife_s), floor_ticks_sqrt_s=vol.floor_ticks_sqrt_s
+        halflife_ns=_seconds_to_ns(vol.halflife_s),
+        floor_ticks_sqrt_s=vol.floor_ticks_sqrt_s,
+        sample_interval_ns=vol.sample_interval_ms * NANOS_PER_MILLI,
+    )
+
+
+def build_defended_strategy(config: AppConfig) -> QuotingStrategy:
+    """The configured strategy, wrapped in the toxicity defense when ``defense.enabled``."""
+    strategy = build_strategy(config)
+    defense = config.defense
+    if not defense.enabled:
+        return strategy
+    return ToxicityOverlay(
+        strategy,
+        widen_max_mult=defense.widen_max_mult,
+        size_shrink_max=defense.size_shrink_max,
+        skew_per_bias_ticks=defense.skew_per_bias_ticks,
+        pull_level=defense.pull_level,
+        pull_side_bias=defense.pull_side_bias,
+    )
+
+
+def build_toxicity(config: AppConfig) -> CompositeToxicity:
+    sig = config.signals
+    tox = sig.toxicity
+    return CompositeToxicity(
+        vpin=Vpin(bucket_volume=sig.vpin.bucket_volume, window_buckets=sig.vpin.window_buckets),
+        ofi=OrderFlowImbalance(halflife_ns=round(sig.ofi.halflife_ms * NANOS_PER_MILLI)),
+        weight_markout=tox.weight_markout,
+        weight_vpin=tox.weight_vpin,
+        weight_ofi=tox.weight_ofi,
+        logistic_slope=tox.logistic_slope,
+        logistic_midpoint=tox.logistic_midpoint,
+        halflife_ns=_seconds_to_ns(tox.halflife_s),
+        markout_prior_lots=tox.markout_prior_lots,
+    )
+
+
+def build_agent(config: AppConfig) -> MarketMakingAgent:
+    sig = config.signals
+    return MarketMakingAgent(
+        fair=MicropriceFairValue(imbalance_clip=sig.fair_value.imbalance_clip),
+        volatility=build_volatility(config),
+        intensity=IntensityParams(a=sig.intensity.prior_a, k=sig.intensity.prior_k),
+        toxicity=build_toxicity(config),
+        markouts=FifoMarkoutTracker(
+            horizons_ns=[h * NANOS_PER_MILLI for h in sig.markout.horizons_ms]
+        ),
+        strategy=build_defended_strategy(config),
+        rounder=ConservativeTickRounder(post_only=config.risk.post_only),
+    )
+
+
+def build_market_maker(config: AppConfig, ids: IdGenerator) -> MarketMakerParticipant:
+    return MarketMakerParticipant(
+        OrderFactory(MARKET_MAKER, FlowLabel.AGENT, ids),
+        build_agent(config),
+        max_ops_per_s=config.risk.max_quotes_per_s,
+    )
+
+
+def build_risk(config: AppConfig) -> RiskManager:
+    """Pre-trade gate for our orders. Rule order: cheapest and most fundamental first."""
+    risk = config.risk
+    return RiskManager(
+        ExposureLedger(cash_scale=config.instrument.cash_scale),
+        [
+            StaleDataGuard(stale_ns=risk.stale_ns),
+            OrderSizeLimit(max_order_qty=risk.max_order_qty),
+            PriceBand(band_ticks=risk.price_band_ticks),
+            SelfCrossPrevention(),
+            PositionLimit(max_position=risk.max_position),
+            NotionalLimit(max_notional_money=risk.max_notional_money),
+            OrderRateLimit(max_per_s=risk.max_quotes_per_s),
+        ],
+        DrawdownKillSwitch(max_drawdown_money=risk.max_drawdown_money),
     )

@@ -52,6 +52,8 @@ class RejectReason(Enum):
     POST_ONLY_WOULD_CROSS = "post_only_would_cross"
     UNKNOWN_ORDER = "unknown_order"
     """Cancel/modify of an order that is not resting (never existed, filled, or cancelled)."""
+    RISK_LIMIT = "risk_limit"
+    """Denied by our own pre-trade risk gate: the order never left the participant."""
 
 
 @dataclass(frozen=True, slots=True)

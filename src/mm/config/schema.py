@@ -54,6 +54,8 @@ class FeesConfig(_Model):
 
 class BookConfig(_Model):
     self_trade_prevention: Literal["cancel_resting", "cancel_aggressor"]
+    market_data_depth: PosInt
+    """Levels per side published in each market-data update."""
 
 
 # ---------------------------------------------------------------- data
@@ -226,14 +228,16 @@ class AdversariesConfig(_Model):
 
 
 class FairValueConfig(_Model):
-    kind: Literal["microprice", "ewma_mid"]
-    halflife_ms: PosFloat
+    """Microprice with the book imbalance clipped to [-imbalance_clip, imbalance_clip]
+    (0 = plain mid, 1 = raw microprice)."""
+
     imbalance_clip: UnitInterval
 
 
 class VolatilityConfig(_Model):
     halflife_s: PosFloat
     floor_ticks_sqrt_s: PosFloat
+    sample_interval_ms: PosInt
 
 
 class IntensityConfig(_Model):
@@ -270,7 +274,7 @@ class ToxicityConfig(_Model):
     logistic_slope: PosFloat
     logistic_midpoint: float
     halflife_s: PosFloat
-    jump_pull_ticks: PosFloat
+    markout_prior_lots: PosFloat
 
 
 class SignalsConfig(_Model):
@@ -307,9 +311,6 @@ class AdaptiveStrategyConfig(_Model):
     gamma: PosFloat
     qty: PosInt
     min_half_spread_ticks: PosFloat
-    widen_max_mult: Annotated[float, Field(ge=1)]
-    size_shrink_max: UnitInterval
-    skew_per_bias_ticks: NonNegFloat
 
 
 StrategyConfig = Annotated[
@@ -318,12 +319,30 @@ StrategyConfig = Annotated[
 ]
 
 
+class DefenseConfig(_Model):
+    """Toxicity defense applied on top of any strategy (strategy/overlay.py)."""
+
+    enabled: bool
+    widen_max_mult: Annotated[float, Field(ge=1)]
+    size_shrink_max: UnitInterval
+    skew_per_bias_ticks: NonNegFloat
+    pull_level: UnitInterval
+    pull_side_bias: UnitInterval
+
+
+class MarketMakerConfig(_Model):
+    """Whether our market maker takes part in the simulation (off = market participants only)."""
+
+    enabled: bool
+
+
 # ---------------------------------------------------------------- risk / metrics / bench
 
 
 class RiskConfig(_Model):
     max_position: PosInt
     max_order_qty: PosInt
+    max_notional_money: PosInt
     max_drawdown_money: PosInt
     max_quotes_per_s: PosInt
     stale_ns: PosInt
@@ -362,6 +381,8 @@ class AppConfig(_Model):
     adversaries: AdversariesConfig
     signals: SignalsConfig
     strategy: StrategyConfig
+    defense: DefenseConfig
+    market_maker: MarketMakerConfig
     risk: RiskConfig
     metrics: MetricsConfig
     bench: BenchConfig

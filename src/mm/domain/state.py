@@ -7,8 +7,7 @@ from dataclasses import dataclass, field
 
 from mm.domain.errors import DomainValidationError
 from mm.domain.events import BookTop
-from mm.domain.orders import Quote
-from mm.domain.types import Money, Nanos, OrderId, require_finite, require_int
+from mm.domain.types import Money, Nanos, OrderId, Qty, Side, require_finite, require_int
 
 _UNBOUNDED = float("inf")
 
@@ -42,17 +41,30 @@ class IntensityParams:
 
 @dataclass(frozen=True, slots=True)
 class Markout:
-    """Signed price move after a fill: ``side.sign * (fair[t+h] - fair[t])`` in ticks."""
+    """Post-fill outcome of one of our fills, per lot, in ticks.
+
+    ``value_ticks = side.sign * (fair[t+h] - fair[t])``: the move after the fill (negative =
+    adverse selection). ``edge_ticks = side.sign * (fair[t] - px)``: the spread captured at the
+    fill. ``net_ticks = edge + value`` is what the fill earned at horizon h."""
 
     order_id: OrderId
     fill_ts: Nanos
     horizon_ns: Nanos
     value_ticks: float
+    side: Side
+    qty: Qty
+    edge_ticks: float
 
     def __post_init__(self) -> None:
+        require_int("qty", self.qty, minimum=1)
         require_int("fill_ts", self.fill_ts, minimum=0)
         require_int("horizon_ns", self.horizon_ns, minimum=1)
         require_finite("value_ticks", self.value_ticks, low=-_UNBOUNDED, high=_UNBOUNDED)
+        require_finite("edge_ticks", self.edge_ticks, low=-_UNBOUNDED, high=_UNBOUNDED)
+
+    @property
+    def net_ticks(self) -> float:
+        return self.edge_ticks + self.value_ticks
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,19 +77,6 @@ class QuoteContext:
     intensity: IntensityParams
     toxicity: ToxicityScore
     position: int
-    book: BookTop | None
-
-
-@dataclass(frozen=True, slots=True)
-class RiskView:
-    """State the risk gate checks a candidate quote against."""
-
-    now: Nanos
-    position: int
-    resting: Quote | None
-    pnl: Money
-    peak_pnl: Money
-    last_market_data_ts: Nanos | None
     book: BookTop | None
 
 

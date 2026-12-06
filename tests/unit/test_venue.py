@@ -35,7 +35,7 @@ def exchange() -> SimulatedExchange:
     engine = PriceTimeMatchingEngine(
         LimitOrderBook(), PerLotFeeSchedule(-2, 3), SelfTradePolicy.CANCEL_RESTING
     )
-    return SimulatedExchange(engine)
+    return SimulatedExchange(engine, depth_levels=3)
 
 
 def test_resting_order_publishes_top_and_reports_to_owner(exchange: SimulatedExchange) -> None:

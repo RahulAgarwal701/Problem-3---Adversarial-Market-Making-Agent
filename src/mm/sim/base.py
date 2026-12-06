@@ -14,7 +14,7 @@ from mm.domain.book_events import (
     OrderModified,
     OrderRejected,
 )
-from mm.domain.events import BookTop, MarketEvent, Trade
+from mm.domain.events import BookTop, MarketEvent, PriceLevel, Trade
 from mm.domain.orders import Fill, Order
 from mm.domain.types import AgentId, LatencyChannel, Nanos, OrderId, Qty, Tick
 
@@ -54,11 +54,18 @@ Action = OrderAction | Wakeup
 
 @dataclass(frozen=True, slots=True)
 class MarketUpdate:
-    """Public market data produced by one exchange operation (no origin labels, I-14)."""
+    """Public market data produced by one exchange operation (no origin labels, I-14).
+
+    ``bids`` / ``asks`` are the top levels of aggregated depth, best first (possibly empty when
+    depth is not published). Depth lets a participant remove its own resting size from what it
+    sees, which top-of-book alone cannot do when its order is the whole best level.
+    """
 
     ts: Nanos
     book: BookTop
     trades: tuple[Trade, ...]
+    bids: tuple[PriceLevel, ...] = ()
+    asks: tuple[PriceLevel, ...] = ()
 
 
 ExecReport = Fill | OrderAccepted | OrderCancelled | OrderModified | OrderRejected

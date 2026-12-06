@@ -5,8 +5,8 @@
 * ``generate-data``: simulate and write the tape, true-price path, labelled trades and a
   manifest to ``--out`` (used to produce ``data/sample/``).
 
-Phase note: the market-making strategy is wired in Phase 4; until then ``run`` simulates the
-market participants only (status "market-only" in the manifest).
+With ``[market_maker] enabled = true`` (the default) our strategy trades in the simulated market;
+the manifest's ``status`` records which of the two was run.
 """
 
 from __future__ import annotations
@@ -30,7 +30,6 @@ EXIT_CONFIG_ERROR: Final[int] = 2
 EXIT_NOT_IMPLEMENTED: Final[int] = 3
 MANIFEST_NAME: Final[str] = "run_manifest.json"
 DATA_MANIFEST_NAME: Final[str] = "manifest.json"
-STATUS: Final[str] = "market-only"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -70,7 +69,7 @@ def _manifest(
         "config_hash": digest,
         "seed": config.run.seed,
         "duration_s": config.run.duration_s,
-        "status": STATUS,
+        "status": "market+market-maker" if config.market_maker.enabled else "market-only",
         "strategy": config.strategy.kind,
         "version": __version__,
         "events_processed": result.events_processed,
@@ -122,5 +121,4 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"config {digest[:12]}: {result.events_processed} events, "
             f"digest {recorder.digest()[:12]}"
         )
-        print("market-only run: the market-making strategy is wired in Phase 4")
     return EXIT_OK

@@ -40,13 +40,19 @@ class IntensityEstimator(Protocol):
 
 
 class FlowSignal(Protocol):
-    """A scalar order-flow signal such as VPIN or OFI, normalised to [-1, 1] or [0, 1]."""
+    """An order-flow toxicity signal such as VPIN or OFI."""
 
     def on_trade(self, trade: Trade) -> None: ...
 
     def on_book(self, book: BookTop) -> None: ...
 
-    def value(self) -> float: ...
+    def magnitude(self) -> float:
+        """How one-sided recent flow is, in [0, 1] (0 = balanced or no data)."""
+        ...
+
+    def direction(self) -> float:
+        """Signed imbalance in [-1, 1]; positive = buying pressure."""
+        ...
 
 
 class MarkoutTracker(Protocol):
@@ -58,6 +64,8 @@ class MarkoutTracker(Protocol):
 
 
 class ToxicityModel(Protocol):
+    def on_book(self, book: BookTop) -> None: ...
+
     def on_trade(self, trade: Trade, fair: float) -> None: ...
 
     def on_fill(self, fill: Fill, fair_at_fill: float) -> None: ...

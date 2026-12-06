@@ -1,0 +1,19 @@
+# Adverse-selection attack used by tests/adversarial/test_toxicity_defense.py.
+# Our market maker is the main liquidity provider (the background ladder sits further out) and
+# faces heavy informed flow; snipers and momentum are off so the attacker is the informed trader.
+[liquidity]
+half_spread_ticks = 4
+
+[adversaries.noise]
+rate_hz = 3.0
+
+[adversaries.informed]
+enabled = true
+rate_hz = 2.0
+signal_noise_ticks = 0.5
+
+[adversaries.momentum]
+enabled = false
+
+[adversaries.sniper]
+enabled = false

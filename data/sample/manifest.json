@@ -1,28 +1,28 @@
 {
-  "config_hash": "52ce1e8c415df87c7d95a55344d24b9e0b98e27528bcf30bc498e43d4242f790",
-  "digest": "26a1abd8c7d5e16c7ee59d4ccce42c7bbe1a3c0b7c258895abdfa2188700250e",
+  "config_hash": "99b076dad8d5772ce8b18a267184ac2fb72bd0d583e28227f2758cf33d9047bd",
+  "digest": "a60a661f1c5bb73468c3c4a5a1e0dcd2597bec936ffcddf1a9d50ebc47e0f8d1",
   "duration_s": 60.0,
   "event_counts": {
-    "ExecReportDelivery": 2550,
+    "ExecReportDelivery": 3657,
     "LatentDelivery": 12000,
-    "MarketDataDelivery": 3672,
-    "OrderArrival": 1453,
+    "MarketDataDelivery": 5475,
+    "OrderArrival": 2023,
     "PriceStep": 6001,
     "WakeupDue": 412
   },
-  "events_processed": 26088,
+  "events_processed": 29568,
   "files_sha256": {
     "latent_path.csv": "32c6952a21f678611b96a6c0db3147e67e102afd678b61012da6a200ab737f36",
-    "market_tape.csv": "dc2592be24c11f27afc0d9824c0b753c6c8abd6f4c916784ead57010d477e16a",
-    "trades_labeled.csv": "34fd0969d6dff2c80a8365d3128e1b097d6ac389d0c6aa356f2a7f787342f5f1"
+    "market_tape.csv": "9178354a4bcfe3470177a0e37cdaca358218ea348645628baa402a4e4d731227",
+    "trades_labeled.csv": "fbb660cceabf2683e5282732dfe0e8ca855b2d0180bf876e8c0d93d39fddeadb"
   },
   "rows": {
     "latent_path.csv": 6001,
-    "market_tape.csv": 1270,
-    "trades_labeled.csv": 352
+    "market_tape.csv": 1461,
+    "trades_labeled.csv": 366
   },
   "seed": 20261206,
-  "status": "market-only",
-  "strategy": "adaptive",
+  "status": "market+market-maker",
+  "strategy": "avellaneda_stoikov",
   "version": "0.1.0"
 }

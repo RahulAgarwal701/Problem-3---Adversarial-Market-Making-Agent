@@ -10,8 +10,8 @@ import pytest
 from pydantic import ValidationError
 
 from mm.config.schema import (
-    AdaptiveStrategyConfig,
     AppConfig,
+    AvellanedaStoikovConfig,
     NaiveStrategyConfig,
     ReplayDataConfig,
     SyntheticDataConfig,
@@ -28,7 +28,9 @@ def raw() -> dict[str, Any]:
 def test_default_config_is_valid(raw: dict[str, Any]) -> None:
     cfg = AppConfig.model_validate(raw)
     assert isinstance(cfg.data, SyntheticDataConfig)
-    assert isinstance(cfg.strategy, AdaptiveStrategyConfig)
+    assert isinstance(cfg.strategy, AvellanedaStoikovConfig)
+    assert cfg.defense.enabled
+    assert cfg.market_maker.enabled
     assert cfg.signals.markout.horizons_ms == (100, 1000, 5000)
 
 

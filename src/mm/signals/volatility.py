@@ -22,9 +22,14 @@ same correction as Adam's), so
     sigma_hat = max( sqrt(m_i / w_i), floor ).
 
 The floor keeps strategies from quoting a zero-width spread on a quiet tape, and is also the
-value returned before the first increment. Same-timestamp updates are folded into the next
-increment (the move is measured from the first price seen at that timestamp), and a timestamp
-earlier than the last one raises ``ClockRegressionError``.
+value returned before the first increment.
+
+Microstructure noise: observed prices are ``S_obs = S + eps`` (tick rounding, spread flicker), so
+an increment over ``dt`` has ``E[(dS_obs)^2] = sigma^2 dt + 2 Var(eps)``; divided by ``dt`` the
+noise term explodes as ``dt -> 0`` and sampling on every book update grossly overstates sigma.
+Increments are therefore taken on a coarser clock: an update less than ``sample_interval`` after
+the last sample point is ignored (the move is measured at the next accepted update, from the last
+sample point). A timestamp earlier than the last one raises ``ClockRegressionError``.
 Implements ``signals.base.VolatilityEstimator``.
 """
 
@@ -37,8 +42,12 @@ from mm.domain.types import NANOS_PER_SECOND, Nanos, require_int
 
 
 class EwmaVolatility:
-    def __init__(self, *, halflife_ns: int, floor_ticks_sqrt_s: float) -> None:
+    def __init__(
+        self, *, halflife_ns: int, floor_ticks_sqrt_s: float, sample_interval_ns: int
+    ) -> None:
         require_int("halflife_ns", halflife_ns, minimum=1)
+        require_int("sample_interval_ns", sample_interval_ns, minimum=1)
+        self._interval = sample_interval_ns
         if not (math.isfinite(floor_ticks_sqrt_s) and floor_ticks_sqrt_s >= 0):
             raise ValueError("floor_ticks_sqrt_s must be finite and >= 0")
         self._decay_per_ns = math.log(2) / halflife_ns
@@ -62,7 +71,7 @@ class EwmaVolatility:
         dt = ts - self._last_ts
         if dt < 0:
             raise ClockRegressionError(f"volatility update at {ts} after {self._last_ts}")
-        if dt == 0:
+        if dt < self._interval:
             return
         rate = (fair - self._last_price) ** 2 / (dt / NANOS_PER_SECOND)
         alpha = -math.expm1(-dt * self._decay_per_ns)

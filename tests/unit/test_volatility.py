@@ -16,8 +16,14 @@ SEC = 1_000_000_000
 FLOOR = 0.05
 
 
-def estimator(halflife_s: float = 30.0, floor: float = FLOOR) -> EwmaVolatility:
-    return EwmaVolatility(halflife_ns=round(halflife_s * SEC), floor_ticks_sqrt_s=floor)
+def estimator(
+    halflife_s: float = 30.0, floor: float = FLOOR, interval_ns: int = 1
+) -> EwmaVolatility:
+    return EwmaVolatility(
+        halflife_ns=round(halflife_s * SEC),
+        floor_ticks_sqrt_s=floor,
+        sample_interval_ns=interval_ns,
+    )
 
 
 def test_floor_before_any_increment() -> None:
@@ -101,4 +107,20 @@ def test_time_regression_and_bad_inputs() -> None:
     with pytest.raises(ValueError, match="finite"):
         vol.update(Nanos(11), math.nan)
     with pytest.raises(ValueError, match="floor"):
-        EwmaVolatility(halflife_ns=1, floor_ticks_sqrt_s=-1.0)
+        EwmaVolatility(halflife_ns=1, floor_ticks_sqrt_s=-1.0, sample_interval_ns=1)
+
+
+def test_coarse_sampling_removes_microstructure_noise() -> None:
+    """True sigma 2 ticks/sqrt(s) observed through +/-0.5-tick bid-ask flicker every 10 ms:
+    sampling every update inflates the estimate several-fold; 1 s sampling recovers it."""
+    rng = random.Random(3)
+    fine = estimator(halflife_s=10_000.0, floor=0.0)
+    coarse = estimator(halflife_s=10_000.0, floor=0.0, interval_ns=SEC)
+    latent = 10_000.0
+    for i in range(1, 200_001):
+        latent += rng.gauss(0.0, 2.0 * math.sqrt(0.01))
+        observed = latent + rng.choice((-0.5, 0.5))
+        fine.update(Nanos(i * 10_000_000), observed)
+        coarse.update(Nanos(i * 10_000_000), observed)
+    assert fine.sigma() > 2.5 * 2.0
+    assert coarse.sigma() == pytest.approx(2.0, rel=0.1)

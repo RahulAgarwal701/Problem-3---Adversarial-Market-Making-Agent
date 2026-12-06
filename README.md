@@ -2,7 +2,7 @@
 
 An automated market maker that earns the spread on uninformed flow while staying resilient to adverse selection and toxic order flow: informed traders, latency snipers, spoofers and inventory pushers. Built as an event-driven simulator with integer-tick prices, seeded determinism and strict SOLID/dependency injection.
 
-> **Status: Phase 2b.** Done and tested: domain model, order book and matching engine, and a deterministic event-driven exchange simulator (latency, regime-switching jump GBM, noise / informed / momentum / sniper traders, background liquidity). `mm run` simulates the market end to end (~2 s for 600 simulated seconds). The market-making strategy plugs in at Phase 4. Design: [`docs/DESIGN.md`](docs/DESIGN.md).
+> **Status: Phase 5b.** Done and tested: order book and matching engine; deterministic event-driven simulator (latency, regime-switching jump GBM, noise / informed / momentum / sniper traders); naive and Avellaneda–Stoikov quoters with EWMA volatility; VPIN, order-flow imbalance and post-fill markouts composed into a toxicity score that widens, skews, shrinks or pulls quotes; an order-level pre-trade risk gate (worst-case position, notional, rate, self-cross, price band, stale data, drawdown kill switch) that 2,000 random adversarial episodes never got past. **Adversarial result** (20 held-out seeds, ground-truth prices): against the informed trader, the defended agent loses **30% less to adverse selection** than the identical undefended one (paired 95% CI −515 to −285 ticks·lots per seed, 19/20 seeds), while still trading 66% of the volume, with 1.9× the 5 s markout PnL. Caveats and ablation: [`docs/DESIGN.md` §3.6](docs/DESIGN.md).
 
 ## Quick start
 

@@ -98,7 +98,7 @@ def build(
         ["calm"],
     )
     return EventLoopSimulator(
-        exchange=SimulatedExchange(engine),
+        exchange=SimulatedExchange(engine, depth_levels=3),
         scheduler=HeapScheduler(),
         latency=FifoLatencyModel(profiles, 0, StreamRngFactory(1)),
         path=path,

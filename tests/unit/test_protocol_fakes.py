@@ -5,10 +5,9 @@ from __future__ import annotations
 import pytest
 
 from mm.domain.errors import ClockRegressionError
-from mm.domain.events import PriceLevel
-from mm.domain.orders import Fill, Quote
+from mm.domain.orders import Fill
 from mm.domain.protocols import Clock, IdGenerator, RandomSource, RngFactory
-from mm.domain.state import IntensityParams, QuoteContext, RiskView, ToxicityScore
+from mm.domain.state import IntensityParams, QuoteContext, ToxicityScore
 from mm.domain.types import (
     AgentId,
     FlowLabel,
@@ -21,7 +20,8 @@ from mm.domain.types import (
     Tick,
 )
 from mm.metrics.base import FillListener
-from mm.risk.base import Allow, RiskRule
+from mm.risk.base import OrderRequest, PreTradeRule
+from mm.risk.ledger import ExposureLedger
 from mm.sim.base import (
     ExecReportListener,
     LatentListener,
@@ -85,10 +85,9 @@ def test_strategy_fake() -> None:
 
 
 def test_risk_rule_fake() -> None:
-    rule: RiskRule = AllowAllRule()
-    view = RiskView(Nanos(0), 0, None, Money(0), Money(0), None, None)
-    quote = Quote(PriceLevel(Tick(99), Qty(1)), None)
-    assert rule.check(quote, view) == Allow()
+    rule: PreTradeRule = AllowAllRule()
+    request = OrderRequest(OrderId(1), Side.BID, Tick(99), Qty(1), is_modify=False)
+    assert rule.check(request, ExposureLedger(cash_scale=2), Nanos(0)) is None
     assert rule.name == "allow_all"
 
 

@@ -54,11 +54,11 @@ def test_run_writes_deterministic_manifest(tmp_path: Path) -> None:
     assert main(args) == EXIT_OK
     assert manifest_path.read_bytes() == first
     manifest = json.loads(first)
-    assert manifest["status"] == "market-only"
+    assert manifest["status"] == "market+market-maker"
     assert manifest["events_processed"] > 0
     assert len(manifest["digest"]) == 64
     assert manifest["version"] == __version__
-    assert manifest["strategy"] == "adaptive"
+    assert manifest["strategy"] == "avellaneda_stoikov"
 
 
 def test_bench_reports_not_implemented(capsys: pytest.CaptureFixture[str]) -> None:

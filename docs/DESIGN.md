@@ -1,6 +1,10 @@
 # YUBI — Adversarial Market-Making Agent: Design Document
 
-Status: **v0.3** · Owner: Rahul Agarwal · Date: 2026-12-06 · Problem 3
+Status: **v0.5** · Owner: Rahul Agarwal · Date: 2026-12-06 · Problem 3
+
+v0.5 changes: order-level pre-trade risk gate and kill switch (§3.7); invariants I-4, I-9, I-11, I-12 now enforced by it; I-15, I-16 added; §3.6 numbers re-measured after the adapter orphan fix.
+
+v0.4 changes: toxicity model, defense overlay and market-maker adapter implemented with measured results (§3.6); jump-pull flag dropped; ADR-4 amended.
 
 v0.2 changes: adopted the challenge's suggested package layout (§3.1); config moved to pydantic (A-5); VPIN added as a toxicity input (ADR-4); Protocol signatures now live in code (§4).
 
@@ -268,7 +272,74 @@ Strategy naming: `naive` = fixed spread baseline; `avellaneda_stoikov` = AS benc
 
 **Volatility (`EwmaVolatility`).** EWMA of the variance rate `(ΔS)²/Δt`, weighted by elapsed time (`α = 1 − 2^(−Δt/H)`). Bias-corrected by the accumulated weight (exact on a constant-rate tape after a single sample), floored, and safe with same-timestamp updates and irregular sampling. Tests: recovers σ = 2.5 within 3% from irregular samples; tracks a 1→4 ticks/√s shift within 20% after ten half-lives.
 
-**Mutation check:** 10 injected bugs (skew sign, `ln(1+k/γ)`, unsquared σ, floor as min, τ ignoring the horizon, off-by-one inventory cap, no bias correction, decay ignoring Δt, rate not divided by Δt, same-timestamp overwrite) were all caught.
+**Mutation check (4a):** 10 injected bugs (skew sign, `ln(1+k/γ)`, unsquared σ, floor as min, τ ignoring the horizon, off-by-one inventory cap, no bias correction, decay ignoring Δt, rate not divided by Δt, same-timestamp overwrite) were all caught.
+
+### 3.6 Toxicity model, defense and the adverse-selection proof (implemented)
+
+**Signals** (`signals/`, each behind `FlowSignal`: `magnitude()` in [0,1], `direction()` in [−1,1]):
+- `Vpin`: trades split exactly across fixed-volume buckets; `|B−S|/V` averaged over the last `n` buckets. It uses the venue's exact aggressor flag, so there's no bulk-volume classification error.
+- `OrderFlowImbalance`: the Cont–Kukanov–Stoikov best-level event `e = 1[b'≥b]q_b' − 1[b'≤b]q_b − 1[a'≤a]q_a' + 1[a'≥a]q_a`, time-decayed; `direction = Σe/Σ|e|`. One-sided books reset the reference.
+- `FifoMarkoutTracker`: one FIFO per horizon (100 ms, 1 s, 5 s). It records the edge `s(f₀−p)` and the move `s(f_h−f₀)` separately.
+
+**Composite** (`CompositeToxicity`): `z = w_m·max(0,−m̄) + w_v·VPIN + w_o·|OFI|`, mapped by a logistic rebased so that z=0 gives level 0. `m̄` is the decayed mean **net** markout (edge+move). The raw move is negative for every market maker, so using it would flag all flow as toxic (measured, audit #17). All markout sums decay on every clock tick and are shrunk by a prior of `n₀` lots: `m̄ = Σw·m / (Σw + n₀)`. Without this the score latched (audit #24).
+
+**Defense** (`ToxicityOverlay`, a decorator on any `QuotingStrategy`, identity at level 0): each side moves *outward* by `(W−1)·l·h`, both shift by `K·b·l`, size becomes `max(1, round(n(1−S·l)))`, and at `l ≥ pull_level` it pulls the side at risk (or both if `|b|` is small). Then a conservative rounder (bid floor, ask ceil, post-only clamp) applies, followed by the venue adapter. The adapter removes our own resting size from the book the agent sees, including in-flight modifies (audit #18–20), and enforces I-11 (`max_quotes_per_s`).
+
+**Proof** (`tests/adversarial/test_toxicity_defense.py`). Scenario `informed_attack`, 20 seeds × 300 s, identical AS strategy in both arms, the only difference being `defense.enabled`. It uses common random numbers and paired bootstrap. Ground truth comes from the latent price and the true counterparty labels, neither of which the agent sees. Parameters were tuned on seeds 1000–1009 and evaluated on seeds 1–20 only.
+
+| Metric (eval seeds 1–20, h = 5 s) | Baseline | Defended |
+|---|---|---|
+| Informed adverse-selection loss / seed (ticks·lots) | 1357.3 | 956.7 |
+| Paired difference, 95% CI | | −400.6 [−515.4, −285.3], 19/20 seeds |
+| Aggregate AS per lot (all flow) | −0.266 | −0.208 |
+| Lots traded vs informed / vs uninformed | | −43% / −31% |
+| Total volume share; 5 s markout PnL (20 seeds) | 12,312 | 66%; 23,069 |
+
+(Re-measured in v0.5, with the risk gate in front of both arms and the adapter's orphan-order fix (§3.7). The fix mostly helped the *baseline*: its markout PnL went from 6,674 to 12,312. The v0.4 figures were −347.6 [−516.3, −194.7], 17/20.)
+
+Anti-gaming checks in the test: the defended arm keeps ≥50% of the baseline volume, earns no less markout PnL, and sheds informed flow *faster* than uninformed flow (the Glosten–Milgrom mechanism, not withdrawal).
+
+**Ablation (tuning seeds 1000–1009; informed-AS loss, baseline 1598.7):**
+
+| Variant | Defended | Reading |
+|---|---|---|
+| Full defense | 1140.1 | — |
+| No widening (`W=1`) | 1648.4 (4/10 wins) | widening is the effect |
+| No size shrink | 1190.5 | small contribution |
+| No pull (`pull_level=1`) | identical to full | level never reaches 0.8 in this scenario; pull fires only in tail events (seed 1002, default market) |
+| Skew 0 | 1205.1 | skew contributes ~4% |
+
+**Honest findings.**
+- *Informed AS per informed lot rises* with the defense (5.42 → 6.3–6.8 ticks). This is a selection effect: the fills that remain are the ones that crossed a wider quote, so they carry bigger moves. The total and aggregate per-lot numbers above are the right measures.
+- *The skew is not validated economically.* Measured against the true 5 s move, the composite bias has correlation +0.02 (sign hit rate 50%). Only OFI carries signal (+0.12). The markout direction is slightly anti-predictive (−0.03) because it lags by a horizon. A wrong-way skew mutant **survives the proof**, and the unit test `test_skews_away_from_informed_side` is what catches it. The defaults were kept as tuned rather than changed after looking at eval seeds. Next step: drive the bias from OFI only with its own weights, and re-tune on 1000–1009.
+- *The informed trader is easy to see in aggregate but hard to time per quote*: it trades at Poisson times on a noisy 5 s look-ahead. Level-based defenses (widen, shrink) exploit the former; direction-based ones (skew) would need the latter.
+
+**Mutation check (5a):** 18 unit-level mutants (VPIN/OFI/markout/bias signs, raw vs net markout, overlay skew and pull side, rounding into the market, adapter own-size and rate limit, inventory sign, evaluator sign, latch decay, prior, late-markout weight, bias evidence) were all caught by the intended test, verified by failure reason. Proof-level mutants: "defense is identity" was caught by all 3 proof tests; "skew wrong way" survived (see above).
+
+### 3.7 Pre-trade risk gate and kill switch (implemented)
+
+**Placement.** `RiskGatedParticipant` (in `mm.sim`) is a decorator between *any* participant and the venue; the rule logic (`mm.risk`) uses domain types only. Every `Submit`/`Modify` goes through `RiskManager`. An approval is reserved in the ledger before the operation is sent. A denied submit never leaves the participant; the inner participant gets an asynchronous `OrderRejected(RISK_LIMIT)` via a same-timestamp `Wakeup`, so its own state stays consistent. A denied modify becomes a `Cancel`. Cancels always pass.
+
+**Worst-case ledger (`ExposureLedger`).** A venue modify sets *absolute* leaves, so an order with unacknowledged modifies can fill up to the *sum* of its unacked versions, each at its own price. The ledger keeps every version: fills hit the oldest, a modify ack pops it, and a reject resolves the oldest outstanding request (a rejected submit removes the order; a rejected modify drops only that version; `UNKNOWN_ORDER` means gone). Reports arrive FIFO, so this is exact. Cash and equity are integer Money.
+
+**Rules** (first denial wins): kill switch → duplicate/not-open → stale data → order size → price band (`|2px − mark_x2| ≤ 2·band`, exact at half-tick mids) → self-cross (against *every* price an opposite order may rest at, pending ones included) → position (`side·pos + worst(side) + qty ≤ max`) → notional (held position at mid plus every open version at its own price) → rate (submits + modifies per sliding second).
+
+**Kill switch.** Drawdown from peak equity (mark = mid), checked on every fill and book update. It is absorbing, cancels all open orders in the same step, and denies all new risk afterwards. It cannot prevent a gap loss that has already happened; it guarantees no new risk once a breach is observed.
+
+**Evidence** (`tests/invariants/test_risk_episodes.py`): 2,000 random episodes (~36 s). Each is a real simulation (latency, jitter, background liquidity, noise traders) with random limits and a reckless `ChaoticTrader` (every order kind, oversized, off-band, crossing its own orders, modifying and cancelling ids it never sent, ordering before any data, reacting to its own rejects). Checked from three independent places:
+- the venue's book events and book: `|position|` and `side·pos + resting` ≤ limit after *every* exchange operation, no self-match or self-trade cancel, and no denied order id in any book event;
+- the wire: size, band, staleness, sliding-second rate, nothing risk-adding after the kill, forwarded operations equal to approved operations;
+- an independent reference model (`tests/support/reference_risk.py`, written with indices rather than deque mutation): worst-case position and notional at each send, self-cross, and the kill switch tripping at exactly the first reference breach. Episodes where the kill switch tripped more than 1 s before the end must finish with no orders of ours resting.
+
+Result: zero breaches. Every rule denied tens of thousands of operations, and the kill switch tripped in 534 of 2,000 episodes (coverage test).
+
+**Mutation check (5b):** 16 injected gate bugs, all caught by unit tests and 14 by the episode suite. The two the episodes miss are explained:
+- "stale passes when there is no data": masked by the price band, which also denies without a two-sided book (defense in depth);
+- "kill switch uses > instead of ≥": only differs at an exact-equality drawdown, which random Money values almost never hit.
+
+**Found while building it: orphan orders (fixed).** A venue reject of a market-maker *modify* (post-only would cross) leaves the order resting, but the adapter forgot it: 12 of 20 default runs had orphan orders, and one was still resting at the end. The ledger counts such orders regardless, and the adapter now cancels on a post-only reject of an order it holds (0 orphans in 20 runs, regression test).
+
+**Interaction with the defense.** In stressed regimes the toxicity overlay can widen a quote beyond the 50-tick band. The gate then pulls that side (seed 7: 538 band denials over ~40 s). This is the intended precedence: risk limits beat strategy intent.
 
 ---
 
@@ -307,10 +378,10 @@ The key list below is v0.1; the authoritative list is `config/default.toml`.
 [model.fair]     kind = "microprice"|"ewma_mid", halflife_ms, imbalance_clip
 [model.vol]      halflife_s, floor_ticks_sqrt_s
 [model.intensity] prior_A, prior_k, min_fills, halflife_s
-[model.toxicity] horizons_ms, weights, halflife_s, logistic_a, logistic_b, jump_pull_ticks
+[signals.toxicity] weight_markout/vpin/ofi, logistic_slope, logistic_midpoint, halflife_s, markout_prior_lots
 [strategy]   kind = "glft"|"as"|"fixed", gamma, base_qty, min_half_spread_ticks, horizon_s (AS only)
-[overlay]    widen_max_mult, size_shrink_max, skew_per_bias_ticks
-[risk]       max_position, max_order_qty, max_drawdown_money, max_quotes_per_s, stale_ns,
+[defense]    enabled, widen_max_mult, size_shrink_max, skew_per_bias_ticks, pull_level, pull_side_bias
+[risk]       max_position, max_order_qty, max_notional_money, max_drawdown_money, max_quotes_per_s, stale_ns,
              price_band_ticks, post_only
 [metrics]    snapshot_ms, markout_horizons_ms, sharpe_bucket_s
 [bench]      seeds, bootstrap_samples, ci_level
@@ -364,16 +435,18 @@ Each invariant has (a) a design mechanism that makes it hold, (b) a runtime chec
 | I-1 | All order/quote/fill prices are `int` ticks; floats never reach the venue. | `TickRounder` is the only float→`Tick` conversion; mypy `NewType`; runtime `type(px) is int`. | arch test greps for `Tick(` outside rounding.py; property tests |
 | I-2 | Own quote never crossed or locked: `bid_px < ask_px`, `bid_px ≥ 1`. | Rounder: bid = floor, ask = ceil, then enforce min width; risk rule `QuoteSanity`. | property: random intents ⇒ valid quotes |
 | I-3 | Post-only: `bid_px < best_ask`, `ask_px > best_bid` (if `post_only`). | Rounder clamps against book. | unit + property |
-| I-4 | **Worst-case exposure ceiling**: `position + resting_bid_qty ≤ max_position` and `position − resting_ask_qty ≥ −max_position` at all times (no double-allocation of risk). | `PositionLimit` rule checks resting + pending, not just position; amends size, may drop a side. | property over random fill sequences |
+| I-4 | **Worst-case exposure ceiling**: `position + resting_bid_qty ≤ max_position` and `position − resting_ask_qty ≥ −max_position` at all times (no double-allocation of risk). | `PositionLimit` over the worst-case ledger: every unacked version of every order (§3.7). | venue truth after every operation in 2,000 random episodes |
 | I-5 | Fill legality: buy fill `px ≤ limit`, sell `px ≥ limit`; fill at resting price; `Σ fill qty ≤ order qty`; no fill on cancelled order; no fill with `ts < arrival ts`. | Matching engine; orders carry arrival ts. | matching unit + property tests |
 | I-6 | Conservation: every fill has equal and opposite quantity and cash on both sides; `Σ` over participants = 0 (fees excluded, accounted separately). | Venue emits paired fills. | property test over random order streams |
 | I-7 | Monotonic time; deterministic tie-breaking by `seq`. | `SimClock.advance_to` raises on regression; scheduler key `(ts, seq)`. | unit |
 | I-8 | **Determinism**: same config + seed ⇒ byte-identical `RunReport` (perf section excluded) and identical `determinism_hash`. | String-seeded per-component RNG; no wall-clock in logic; sorted dict iteration. | integration: run twice, compare hash; run with different `PYTHONHASHSEED` |
-| I-9 | Kill switch is absorbing: once tripped, only reduce-only quotes (or none) until end. | `KillSwitch` state checked first in `RiskGate`. | scenario test: forced drawdown |
+| I-9 | Kill switch is absorbing: once tripped, all open orders are cancelled and no new risk is sent. | `DrawdownKillSwitch` checked first in `RiskManager`; the gate cancels in the same step. | episodes: trips exactly at the reference breach, nothing after, book empty |
 | I-10 | PnL identity: `cash + position·mark` = `realized + unrealized` = `spread_capture + adverse_sel + inventory + fees`, exact in `Money` at final mark. | Integer `Money`, `mark_x2`, even `CASH_SCALE`; attribution computed from the same fill log. | unit + property |
-| I-11 | Quote-rate ceiling: ≤ `max_quotes_per_s` replaces per sliding second. | `RateLimit` rule (Keep instead of Replace when saturated). | unit |
-| I-12 | Stale-data guard: no live quote if `now − last_md_ts > stale_ns`. | `StaleData` rule ⇒ Pull. | scenario: data gap |
+| I-11 | Order-rate ceiling: ≤ `max_quotes_per_s` submits + modifies per sliding second. | Adapter self-throttles (keeps its order); `OrderRateLimit` in the gate is the hard limit. | unit + episodes (wire) |
+| I-12 | Stale-data guard: no new risk if `now − last_md_ts > stale_ns`. | `StaleDataGuard` rule. | unit + episodes (wire) |
 | I-13 | Bad input never crashes or propagates: crossed books, qty ≤ 0, non-monotonic ts, price not on tick grid, NaN → quarantined + counted. | `EventValidator` in front of the scheduler. | fuzz test with corrupted CSV rows |
+| I-15 | No self-cross: our orders never meet each other (no self-match, no self-trade-prevention cancel). | `SelfCrossPrevention` against every possible opposite price; FIFO message order. | episodes (venue truth) |
+| I-16 | A denied operation never reaches the venue. | Decorator forwards approved operations only; a denied modify becomes a cancel. | episodes: no denied id in any book event; forwarded = approved |
 | I-14 | Information barrier: the agent never sees the latent price or flow labels. | Oracle/labels not injected into agent; `FlowLabel` stripped from agent-side `Trade` view. | arch test on imports + unit on views |
 
 ### 6.1 Concurrency
@@ -390,7 +463,7 @@ Empty data; single event; one-sided book (no bid); crossed/locked input book; ze
 - **Volatility**: EWMA of squared fair-value increments normalised by `dt`, in ticks/√s, floored.
 - **Fill intensity**: `λ(δ) = A·e^{−kδ}` calibrated online from exposure time at each half-spread vs fills (Poisson MLE on buckets), with config priors until `min_fills`.
 - **Quoting**: GLFT closed-form (ADR-3); AS and fixed-spread as benchmarks behind the same Protocol.
-- **Toxicity overlay** (decorator on any strategy): half-spread × `(1 + (widen_max_mult−1)·level)`, size × `(1 − size_shrink_max·level)`, extra skew `skew_per_bias_ticks·bias` away from the toxic side; pull both sides if a fair-value jump > `jump_pull_ticks` is in progress.
+- **Toxicity overlay** (decorator on any strategy): half-spread × `(1 + (widen_max_mult−1)·level)`, size × `(1 − size_shrink_max·level)`, extra skew `skew_per_bias_ticks·bias` away from the toxic side; pull the side at risk (or both) above `pull_level`. As implemented and measured: §3.6.
 
 ---
 
@@ -450,6 +523,7 @@ Empty data; single event; one-sided book (no bid); crossed/locked input book; ze
 - **Rationale.** O(1) per event, no training phase (no train/test leakage risk on synthetic data generated by our own adversaries), every coefficient is explainable in the defense, and its quality is measurable against synthetic ground truth (precision/recall/calibration). VPIN needs volume bucketing and its predictive power is disputed in the literature; ML adds dependencies and risks overfitting to our own simulator.
 - **Consequences.** Coefficients are tuned on a separate seed range from evaluation seeds (documented split). An ML model can be added later behind the same `ToxicityModel` Protocol without touching the strategy.
 - **Amendment (v0.2).** The challenge's suggested structure lists VPIN, so VPIN becomes **one input** to the composite score (`signals/vpin.py`, `weight_vpin` in config) next to markouts and OFI, all behind the same `FlowSignal` Protocol. This makes VPIN's disputed predictive power testable instead of assumed: Phase 5 reports detector precision/recall with and without it, on the same seeds.
+- **Amendment (v0.4).** The jump/staleness pull flag was dropped. The level-triggered pull covers it, and the ablation shows pull is a tail-event lever. Measured: VPIN *direction* has almost no predictive power on our tape (corr +0.04 with the 5 s latent move), OFI has some (+0.12). VPIN still contributes through the *level*. Details and the skew caveat: §3.6.
 
 ### ADR-5 — Determinism and concurrency model
 - **Options.** (a) asyncio/threads mirroring a live system. (b) Single-threaded event loop; per-component RNG streams; process-level parallelism across seeds only.
@@ -494,6 +568,8 @@ If you download any of these, put them under `YUBI/data/raw/` (git-ignored) and 
 | 2b ✅ | event-driven exchange simulator, latency, regime-switching jump GBM, noise/informed/momentum/sniper + background maker, sample data | 425 tests; determinism and per-operation invariants; 8/8 mutants caught |
 | 2c | canonical CSV + LOBSTER replay sources, validator, replay venue | property tests for I-13 |
 | 4a ✅ | QuotingStrategy contract, naive quoter, Avellaneda–Stoikov, EWMA volatility | 475 tests; 10/10 mutants caught |
+| 5b ✅ | Pre-trade risk gate (worst-case ledger, 7 rules, drawdown kill switch), gate decorator, adapter orphan fix | 569 tests; 2,000-episode invariant suite; 16/16 mutants caught |
+| 5a ✅ | VPIN, OFI, markout tracker, composite toxicity, defense overlay, rounder, MM agent + venue adapter, ground-truth AS evaluator, paired bootstrap | 533 tests; adversarial proof (§3.6); 18/18 unit mutants caught |
 | 3 | ledger, markouts, attribution, invariant monitor | property tests for I-4/I-10 |
 | 4 | fair value, vol, intensity, GLFT/AS/fixed, rounder, risk gate, kill switch | contract tests, I-1/2/3/9/11/12 |
 | 5 | adversaries, toxicity model + overlay, scenarios | scenario tests, detector precision/recall |

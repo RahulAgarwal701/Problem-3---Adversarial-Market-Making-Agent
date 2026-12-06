@@ -6,10 +6,10 @@ from collections.abc import Sequence
 
 from mm.domain.book_events import BookEvent
 from mm.domain.errors import ClockRegressionError
-from mm.domain.orders import Fill, Quote, QuoteIntent
-from mm.domain.state import QuoteContext, RiskView
+from mm.domain.orders import Fill, QuoteIntent
+from mm.domain.state import QuoteContext
 from mm.domain.types import AgentId, Nanos, OrderId, Qty
-from mm.risk.base import Allow, RuleDecision
+from mm.risk.base import Deny, ExposureView, OrderRequest
 from mm.sim.base import Action, ExecReport, MarketUpdate
 
 
@@ -89,13 +89,11 @@ class SymmetricStrategy:
 
 
 class AllowAllRule:
-    @property
-    def name(self) -> str:
-        return "allow_all"
+    name = "allow_all"
 
-    def check(self, quote: Quote, view: RiskView) -> RuleDecision:
-        del quote, view
-        return Allow()
+    def check(self, request: OrderRequest, view: ExposureView, now: Nanos) -> Deny | None:
+        del request, view, now
+        return None
 
 
 class IdleParticipant:

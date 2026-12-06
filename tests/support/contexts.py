@@ -13,13 +13,15 @@ def make_ctx(
     k: float = 1.5,
     position: int = 0,
     now: int = 0,
+    level: float = 0.0,
+    bias: float = 0.0,
 ) -> QuoteContext:
     return QuoteContext(
         now=Nanos(now),
         fair=fair,
         sigma=sigma,
         intensity=IntensityParams(a=1.0, k=k),
-        toxicity=ToxicityScore(0.0, 0.0),
+        toxicity=ToxicityScore(level, bias),
         position=position,
         book=None,
     )

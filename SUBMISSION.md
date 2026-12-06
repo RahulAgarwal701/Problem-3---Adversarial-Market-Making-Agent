@@ -3,7 +3,7 @@
 **Submission Header:** Problem 3 — Adversarial Market-Making Agent
 **Candidate Name:** Rahul Agarwal
 **Institution & Roll Identifier:** VIT Bhopal University | 23BCE11000
-**GitHub Repository Link:** _TBD_
+**GitHub Repository Link:** https://github.com/RahulAgarwal701/Problem-3---Adversarial-Market-Making-Agent
 **Target Commit Hash:** _TBD_
 
 > Draft. Sections 2–8 are completed with measured results in Phase 7. Limit: 800 words (enforced by `tests/invariants/test_deliverables.py`).
