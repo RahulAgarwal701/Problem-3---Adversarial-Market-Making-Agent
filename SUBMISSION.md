@@ -4,7 +4,7 @@
 **Candidate Name:** Rahul Agarwal
 **Institution & Roll Identifier:** VIT Bhopal University | 23BCE11000
 **GitHub Repository Link:** https://github.com/RahulAgarwal701/Problem-3---Adversarial-Market-Making-Agent
-**Target Commit Hash:** _TBD_
+**Target Commit Hash:** 7cc87ca41e0f4b0a8de0cdab9f579444a90b6d0e
 
 ## 1. Problem Definition
 Quote a limit order book profitably against uninformed flow while informed traders, latency snipers, spoofers and inventory pushers trade on information the maker lacks. Toxic flow must be detected online and answered (widen, skew, shrink, pull) without ever breaching a risk limit.
