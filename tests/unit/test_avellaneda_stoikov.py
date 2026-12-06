@@ -24,7 +24,8 @@ MAX_INV = 50
 def quoter(*, gamma: float = GAMMA, min_half: float = 0.0, qty: int = 2) -> AvellanedaStoikovQuoter:
     return AvellanedaStoikovQuoter(
         gamma=gamma,
-        horizon_end_ns=HORIZON_S * SEC,
+        rolling=False,
+        horizon_ns=HORIZON_S * SEC,
         qty=qty,
         min_half_spread_ticks=min_half,
         max_inventory=MAX_INV,
@@ -208,13 +209,46 @@ def test_min_half_spread_floor_binds_around_reservation_price() -> None:
         lambda: optimal_spread(GAMMA, SIGMA, K, -1.0),
         lambda: inventory_skew(1, GAMMA, math.nan, TAU),
         lambda: AvellanedaStoikovQuoter(
-            gamma=-1.0, horizon_end_ns=0, qty=1, min_half_spread_ticks=0.0, max_inventory=1
+            gamma=-1.0,
+            rolling=False,
+            horizon_ns=0,
+            qty=1,
+            min_half_spread_ticks=0.0,
+            max_inventory=1,
         ),
         lambda: AvellanedaStoikovQuoter(
-            gamma=0.1, horizon_end_ns=0, qty=1, min_half_spread_ticks=-1.0, max_inventory=1
+            gamma=0.1,
+            rolling=False,
+            horizon_ns=0,
+            qty=1,
+            min_half_spread_ticks=-1.0,
+            max_inventory=1,
         ),
     ],
 )
 def test_invalid_parameters_rejected(call: object) -> None:
     with pytest.raises(ValueError, match="must be"):
         call()  # type: ignore[operator]
+
+
+def test_rolling_horizon_quotes_do_not_depend_on_the_clock() -> None:
+    """Out-of-sample regression: with a session horizon the inventory skew vanished after T and
+    a 1,200 s run pinned inventory at the limit. Rolling mode keeps tau constant."""
+    rolling = AvellanedaStoikovQuoter(
+        gamma=GAMMA,
+        horizon_ns=HORIZON_S * SEC,
+        rolling=True,
+        qty=2,
+        min_half_spread_ticks=0.0,
+        max_inventory=MAX_INV,
+    )
+    early = rolling.target(make_ctx(position=10, now=0))
+    late = rolling.target(make_ctx(position=10, now=10 * HORIZON_S * SEC))  # far past "T"
+    assert early == late
+    assert rolling.time_to_horizon_s(Nanos(10**15)) == HORIZON_S
+    session_late = quoter().target(make_ctx(position=10, now=10 * HORIZON_S * SEC))
+    assert early is not None
+    assert session_late is not None
+    assert early.bid_px is not None
+    assert session_late.bid_px is not None
+    assert early.bid_px < session_late.bid_px  # rolling keeps skewing a long book down

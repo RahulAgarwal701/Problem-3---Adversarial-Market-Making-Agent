@@ -11,4 +11,3 @@ data/raw
 **/__pycache__
 **/*.pyc
 docs
-benchmarks/results

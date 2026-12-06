@@ -68,8 +68,16 @@ class NotionalLimit:
 
 
 class PriceBand:
-    """``|px - mid| <= band`` ticks (compared exactly as ``|2 px - mark_x2| <= 2 band``). Without
-    a two-sided book there is no reference price, so the request is denied."""
+    """Fat-finger guard on *aggressiveness*: a bid at most ``band`` ticks above the mid, an ask at
+    most ``band`` below it (exactly: ``side.sign * (2 px - mark_x2) <= 2 band``). Without a
+    two-sided book there is no reference price, so the request is denied.
+
+    One-directional on purpose. A passive quote far from the mid (a deep bid, a high ask) cannot
+    trade at a bad price; it is just a wide quote, the right response to high volatility. The
+    first, symmetric version blocked exactly those: out of sample at ~22 ticks/sqrt(s) the agent
+    was absent 80-91% of the time, and in a flash crash a long agent's urgent sell (priced far
+    below the mid by its inventory skew) was refused, so it could not unwind.
+    """
 
     name = "price_band"
 
@@ -82,6 +90,9 @@ class PriceBand:
         mark_x2 = view.mark_x2
         if mark_x2 is None:
             return Deny(self.name, "no two-sided book yet")
-        if abs(2 * request.px - mark_x2) > 2 * self._band:
-            return Deny(self.name, f"px {request.px} outside mid {mark_x2 / 2} +- {self._band}")
+        if request.side.sign * (2 * request.px - mark_x2) > 2 * self._band:
+            return Deny(
+                self.name,
+                f"{request.side.name} {request.px} > {self._band} through mid {mark_x2 / 2}",
+            )
         return None

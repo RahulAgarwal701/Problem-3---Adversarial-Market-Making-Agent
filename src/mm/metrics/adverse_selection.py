@@ -31,6 +31,8 @@ class FillRecord:
     px: int
     qty: int
     counterparty: FlowLabel
+    fee: int
+    """Money paid (negative = rebate), kept so PnL accounting is exact (metrics.pnl)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,7 +90,14 @@ class FillCollector:
             for fill in (event.maker_fill, event.taker_fill):
                 if fill.owner == self._owner:
                     self.fills.append(
-                        FillRecord(fill.ts, fill.side, fill.px, fill.qty, fill.counterparty_label)
+                        FillRecord(
+                            fill.ts,
+                            fill.side,
+                            fill.px,
+                            fill.qty,
+                            fill.counterparty_label,
+                            fill.fee,
+                        )
                     )
 
 

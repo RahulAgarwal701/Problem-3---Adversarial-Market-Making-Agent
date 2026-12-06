@@ -1,0 +1,28 @@
+{
+  "arms": [
+    "naive",
+    "avellaneda_stoikov",
+    "as_defended"
+  ],
+  "command": "mm bench --config config/default.toml",
+  "config_hash": "f0707fe51659cc9e3205c48cb015d1a6772f4e6ed74acf7ef784174d410efaeb",
+  "duration_s": 180.0,
+  "first_seed": 1,
+  "grid_digest": "dec73ea04476fe97528295d5260c39eb86a915f44160b99ec74abee174c16c49",
+  "grid_wall_s": 168.5,
+  "last_seed": 20,
+  "machine": "x86_64, 2 CPUs, Linux 6.18.44-fc-v1252",
+  "python": "3.13.18",
+  "scenarios": [
+    "default",
+    "calm",
+    "toxic",
+    "informed_attack",
+    "sniper",
+    "stress"
+  ],
+  "seeds": 20,
+  "sharpe_bucket_s": 10.0,
+  "version": "0.1.0",
+  "workers": 2
+}

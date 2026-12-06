@@ -1,0 +1,5 @@
+# OUT-OF-SAMPLE. No background liquidity at all, ever. Nobody posts, so there is no price
+# reference anywhere and the agent (which never sees the true price, I-14) must not quote blind.
+# Expected: no quotes, no trades, no errors.
+[liquidity]
+enabled = false

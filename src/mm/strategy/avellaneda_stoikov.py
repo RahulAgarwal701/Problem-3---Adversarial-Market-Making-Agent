@@ -128,7 +128,16 @@ def optimal_spread(gamma: float, sigma: float, k: float, tau_s: float) -> float:
 class AvellanedaStoikovQuoter:
     """Quotes ``r -/+ max(Delta/2, min_half_spread)`` with inventory-capped sizes.
 
-    ``horizon_end_ns`` is the session end T on the simulation clock; tau is clamped at 0 after.
+    Two horizon modes:
+
+    * ``rolling`` (default for a continuously running market maker): ``tau = horizon_ns``
+      always, a constant inventory-holding horizon. The quotes then depend on the state
+      (inventory, sigma, k), never on the clock.
+    * session (``rolling=False``): ``horizon_ns`` is the session end T; ``tau = T - t``, clamped
+      at 0 after. Measured failure of this mode in a continuous market: past T the inventory
+      skew vanishes, and in a 1,200 s run inventory ran to the 50-lot limit and stayed there
+      (0 fills for the last 300 s on one seed). It is kept for the textbook T -> 0 analysis.
+
     sigma comes from ``ctx.sigma`` (online estimate) and k from ``ctx.intensity.k``.
     """
 
@@ -136,24 +145,28 @@ class AvellanedaStoikovQuoter:
         self,
         *,
         gamma: float,
-        horizon_end_ns: int,
+        horizon_ns: int,
+        rolling: bool,
         qty: int,
         min_half_spread_ticks: float,
         max_inventory: int,
     ) -> None:
         _check(gamma, 0.0, 0.0)
-        require_int("horizon_end_ns", horizon_end_ns, minimum=0)
+        require_int("horizon_ns", horizon_ns, minimum=0)
         if not (math.isfinite(min_half_spread_ticks) and min_half_spread_ticks >= 0):
             raise ValueError("min_half_spread_ticks must be finite and >= 0")
         capped_sizes(0, qty, max_inventory)  # validates qty and max_inventory
         self._gamma = gamma
-        self._horizon_end_ns = horizon_end_ns
+        self._horizon_ns = horizon_ns
+        self._rolling = rolling
         self._qty = qty
         self._min_half = min_half_spread_ticks
         self._max_inventory = max_inventory
 
     def time_to_horizon_s(self, now: Nanos) -> float:
-        return max(self._horizon_end_ns - now, 0) / NANOS_PER_SECOND
+        if self._rolling:
+            return self._horizon_ns / NANOS_PER_SECOND
+        return max(self._horizon_ns - now, 0) / NANOS_PER_SECOND
 
     def target(self, ctx: QuoteContext) -> QuoteIntent | None:
         bid_qty, ask_qty = capped_sizes(ctx.position, self._qty, self._max_inventory)

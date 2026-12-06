@@ -63,10 +63,12 @@ levels = 3
 level_step_ticks = 1
 qty_per_level = 20
 requote_threshold_ticks = 1.0
+withdraw_after_s = 0.0       # 0 = never (see scenarios/oos_liquidity_withdrawal.toml)
 
 [adversaries.noise]
 enabled = true
 rate_hz = 5.0
+buy_probability = 0.5
 min_qty = 1
 max_qty = 5
 max_slippage_ticks = 2
@@ -117,6 +119,8 @@ latency_ns = 500_000
 [signals.fair_value]
 imbalance_clip = 0.0         # 0 = mid, 1 = raw microprice. Mid by default: it moves only when
                              # others' prices move, so our in-flight orders cannot perturb it
+fallback_max_age_ms = 5000   # one-sided/empty book: reuse the last mid/trade this long (untuned:
+                             # = the longest markout horizon; older references carry no edge)
 
 [signals.volatility]
 halflife_s = 30.0
@@ -152,6 +156,7 @@ markout_prior_lots = 4.0     # lots of 'no news' evidence; stale markouts fade t
 kind = "avellaneda_stoikov"
 gamma = 0.0005               # per tick*lot; with sigma ~2 ticks/sqrt(s) and tau = 600 s, gamma*sigma^2*tau = 1.2 ticks
 horizon_s = 600.0
+horizon_mode = "rolling"     # tau = 600 s always; "session" counts down to t = 600 s (see strategy docstring)
 qty = 2
 min_half_spread_ticks = 1.0
 
@@ -163,6 +168,7 @@ size_shrink_max = 0.5
 skew_per_bias_ticks = 5.0
 pull_level = 0.8
 pull_side_bias = 0.5
+exempt_reducing_after_ms = 5000  # unwind stale inventory undefended; = longest markout horizon (not searched)
 
 [market_maker]
 enabled = true
@@ -180,8 +186,20 @@ post_only = true
 [metrics]
 snapshot_ms = 1000
 sharpe_bucket_s = 10.0
+min_sharpe_buckets = 10           # below this Sharpe is n/a: a std from a handful of buckets is noise
 
 [bench]
-seeds = 30
+# Seeds start at 1: disjoint from the defense's tuning seeds (1000-1009).
+seeds = 20
+first_seed = 1
+duration_s = 180.0
+scenarios = ["default", "calm", "toxic", "informed_attack", "sniper", "stress"]
+arms = ["naive", "avellaneda_stoikov", "as_defended"]
+baseline_arm = "avellaneda_stoikov"
+markout_horizons_ms = [0, 100, 500, 1000, 2000, 5000, 10000, 30000]
+decomposition_horizon_ms = 5000
+perf_seeds = 2                  # serial runs per cell for throughput (unprofiled) and latency (profiled)
+workers = 0                     # 0 = one process per CPU; results are identical for any value
 bootstrap_samples = 2000
 ci_level = 0.95
+out_dir = "benchmarks/results"

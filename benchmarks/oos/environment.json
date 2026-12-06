@@ -1,0 +1,28 @@
+{
+  "arms": [
+    "naive",
+    "avellaneda_stoikov",
+    "as_defended"
+  ],
+  "command": "mm bench --config config/default.toml --scenario config/bench/oos.toml",
+  "config_hash": "8809d338818c9dd5ab8ae70fe33eb6cbb1790c37e3e86f4f97828eb1f28f3fc1",
+  "duration_s": 180.0,
+  "first_seed": 2001,
+  "grid_digest": "e27cf9aeec0c5aacad36f8501beba1806c3358250c7293ec58c19e422d1685e2",
+  "grid_wall_s": 121.8,
+  "last_seed": 2010,
+  "machine": "x86_64, 2 CPUs, Linux 6.18.44-fc-v1252",
+  "python": "3.13.18",
+  "scenarios": [
+    "oos_high_vol",
+    "oos_flash_crash",
+    "oos_one_sided_toxic",
+    "oos_no_liquidity",
+    "oos_liquidity_withdrawal",
+    "oos_stress_10x"
+  ],
+  "seeds": 10,
+  "sharpe_bucket_s": 10.0,
+  "version": "0.1.0",
+  "workers": 2
+}

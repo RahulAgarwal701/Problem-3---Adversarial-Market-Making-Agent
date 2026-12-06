@@ -77,6 +77,8 @@ class QuoteContext:
     intensity: IntensityParams
     toxicity: ToxicityScore
     position: int
+    inventory_age_ns: int
+    """How long the position has had its current sign (0 when flat)."""
     book: BookTop | None
 
 

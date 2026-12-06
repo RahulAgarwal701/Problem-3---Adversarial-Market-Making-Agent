@@ -43,10 +43,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Build and run end-to-end (hard 180 s budget)
+      - name: Build and run end-to-end (hard 180 s budget; fails if the sample digest differs)
         run: timeout 180 make run
-      - name: Run is deterministic
+      - name: Runtime image run is deterministic
         run: |
+          make simulate
           cp out/run_manifest.json /tmp/first.json
-          make run
+          make simulate
           cmp /tmp/first.json out/run_manifest.json

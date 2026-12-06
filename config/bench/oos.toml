@@ -1,0 +1,8 @@
+# Out-of-sample benchmark grid: regimes and seeds never used for tuning anything.
+#   mm bench --config config/default.toml --scenario config/bench/oos.toml
+[bench]
+seeds = 10
+first_seed = 2001
+scenarios = ["oos_high_vol", "oos_flash_crash", "oos_one_sided_toxic", "oos_no_liquidity", "oos_liquidity_withdrawal", "oos_stress_10x"]
+perf_seeds = 1
+out_dir = "benchmarks/oos"

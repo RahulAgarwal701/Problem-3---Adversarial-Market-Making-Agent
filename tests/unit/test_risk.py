@@ -231,14 +231,16 @@ def test_notional_limit_boundary(led: ExposureLedger) -> None:
     assert isinstance(rule.check(req(Side.BID, 101, 3), led, Nanos(0)), Deny)
 
 
-def test_price_band_is_exact_around_the_half_tick_mid(led: ExposureLedger) -> None:
+def test_price_band_limits_aggressiveness_only(led: ExposureLedger) -> None:
     rule = PriceBand(band_ticks=3)  # mid 101
-    assert rule.check(req(Side.BID, 98, 1), led, Nanos(0)) is None
-    assert rule.check(req(Side.ASK, 104, 1), led, Nanos(0)) is None
-    assert isinstance(rule.check(req(Side.BID, 97, 1), led, Nanos(0)), Deny)
-    assert isinstance(rule.check(req(Side.ASK, 105, 1), led, Nanos(0)), Deny)
-    led.on_book(book(1, 100, 103))  # mid 101.5: 98 is 3.5 away
-    assert isinstance(rule.check(req(Side.BID, 98, 1), led, Nanos(0)), Deny)
+    assert rule.check(req(Side.BID, 104, 1), led, Nanos(0)) is None  # 3 above: allowed
+    assert isinstance(rule.check(req(Side.BID, 105, 1), led, Nanos(0)), Deny)  # fat finger
+    assert rule.check(req(Side.ASK, 98, 1), led, Nanos(0)) is None
+    assert isinstance(rule.check(req(Side.ASK, 97, 1), led, Nanos(0)), Deny)
+    assert rule.check(req(Side.BID, 50, 1), led, Nanos(0)) is None  # deep passive: harmless
+    assert rule.check(req(Side.ASK, 150, 1), led, Nanos(0)) is None
+    led.on_book(book(1, 100, 103))  # mid 101.5: a bid at 105 is 3.5 through
+    assert isinstance(rule.check(req(Side.BID, 105, 1), led, Nanos(0)), Deny)
     no_book = ExposureLedger(cash_scale=CS)
     assert isinstance(rule.check(req(Side.BID, 98, 1), no_book, Nanos(0)), Deny)
 

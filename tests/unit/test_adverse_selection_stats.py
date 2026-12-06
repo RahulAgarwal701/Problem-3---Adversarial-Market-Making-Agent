@@ -23,7 +23,7 @@ def test_collector_keeps_only_owner_fills_with_true_labels() -> None:
         Side.ASK,
         Tick(101),
         Qty(2),
-        Money(0),
+        Money(-2),  # rebate: must be carried into the record
         Liquidity.MAKER,
         FlowLabel.INFORMED,
     )
@@ -41,14 +41,14 @@ def test_collector_keeps_only_owner_fills_with_true_labels() -> None:
     collector = FillCollector(AgentId("mm"))
     collector.on_book_events(Nanos(5), [Execution(maker, taker)])
     collector.on_latent(Nanos(5), 100.0, "calm")
-    assert collector.fills == [FillRecord(Nanos(5), Side.ASK, 101, 2, FlowLabel.INFORMED)]
+    assert collector.fills == [FillRecord(Nanos(5), Side.ASK, 101, 2, FlowLabel.INFORMED, -2)]
 
 
 def test_decomposition_against_the_true_price() -> None:
     oracle = TableOracle(100.0, slope_per_s=1.0)  # truth rises 1 tick per second
     fills = [
-        FillRecord(Nanos(0), Side.ASK, 101, 2, FlowLabel.INFORMED),  # sold 1 above truth
-        FillRecord(Nanos(0), Side.BID, 99, 1, FlowLabel.NOISE),  # bought 1 below truth
+        FillRecord(Nanos(0), Side.ASK, 101, 2, FlowLabel.INFORMED, 0),  # sold 1 above truth
+        FillRecord(Nanos(0), Side.BID, 99, 1, FlowLabel.NOISE, 0),  # bought 1 below truth
     ]
     report = evaluate(fills, oracle, horizon_ns=5 * SEC)
     informed, noise = report.against(FlowLabel.INFORMED), report.against(FlowLabel.NOISE)

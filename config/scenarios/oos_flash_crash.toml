@@ -1,0 +1,34 @@
+# OUT-OF-SAMPLE. Calm, then a crash (strong downward drift, frequent negative jumps: ~5% in ~10 s),
+# then a slower recovery, then calm again. Regime switches are random, so the timing varies by seed.
+[data]
+initial_regime = "calm"
+
+[[data.regimes]]
+name = "calm"
+drift_per_s = 0.0
+vol_per_sqrt_s = 0.0002
+jump_rate_hz = 0.0
+jump_mean_log = 0.0
+jump_std_log = 0.0
+exit_rate_hz = 0.02
+next = { crash = 1.0 }
+
+[[data.regimes]]
+name = "crash"
+drift_per_s = -0.004
+vol_per_sqrt_s = 0.002
+jump_rate_hz = 1.0
+jump_mean_log = -0.002
+jump_std_log = 0.001
+exit_rate_hz = 0.1
+next = { recovery = 1.0 }
+
+[[data.regimes]]
+name = "recovery"
+drift_per_s = 0.001
+vol_per_sqrt_s = 0.0008
+jump_rate_hz = 0.2
+jump_mean_log = 0.0005
+jump_std_log = 0.001
+exit_rate_hz = 0.05
+next = { calm = 1.0 }

@@ -1,0 +1,6 @@
+# Avellaneda-Stoikov quotes (reservation price + optimal spread), toxicity defense off.
+[strategy]
+kind = "avellaneda_stoikov"
+
+[defense]
+enabled = false

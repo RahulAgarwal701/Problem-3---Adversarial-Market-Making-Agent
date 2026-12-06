@@ -1,6 +1,10 @@
 # YUBI — Adversarial Market-Making Agent: Design Document
 
-Status: **v0.5** · Owner: Rahul Agarwal · Date: 2026-12-06 · Problem 3
+Status: **v0.7** · Owner: Rahul Agarwal · Date: 2026-12-06 · Problem 3
+
+v0.7 changes: overfitting/hardcoding audit and out-of-sample stress tests (`docs/OOS_AUDIT.md`). AS horizon is now rolling; the price band bounds aggressiveness only; the defense exempts the inventory-reducing side; fair value has a bounded fallback that trades never feed. §3.6 numbers re-measured.
+
+v0.6 changes: metrics (exact PnL decomposition, Sharpe, drawdown, fill ratio, markout curves, latency, throughput) and the benchmark grid (§3.8, §8); committed results in `benchmarks/results/`.
 
 v0.5 changes: order-level pre-trade risk gate and kill switch (§3.7); invariants I-4, I-9, I-11, I-12 now enforced by it; I-15, I-16 added; §3.6 numbers re-measured after the adapter orphan fix.
 
@@ -289,13 +293,13 @@ Strategy naming: `naive` = fixed spread baseline; `avellaneda_stoikov` = AS benc
 
 | Metric (eval seeds 1–20, h = 5 s) | Baseline | Defended |
 |---|---|---|
-| Informed adverse-selection loss / seed (ticks·lots) | 1357.3 | 956.7 |
-| Paired difference, 95% CI | | −400.6 [−515.4, −285.3], 19/20 seeds |
-| Aggregate AS per lot (all flow) | −0.266 | −0.208 |
-| Lots traded vs informed / vs uninformed | | −43% / −31% |
+| Informed adverse-selection loss / seed (ticks·lots) | 1161.4 | 758.9 |
+| Paired difference, 95% CI | | −402.6 [−505.6, −303.6], 19/20 seeds |
+| Aggregate AS per lot (all flow) | −0.230 | −0.206 |
+| Lots traded vs informed / vs uninformed | | −50% / −39% |
 | Total volume share; 5 s markout PnL (20 seeds) | 12,312 | 66%; 23,069 |
 
-(Re-measured in v0.5, with the risk gate in front of both arms and the adapter's orphan-order fix (§3.7). The fix mostly helped the *baseline*: its markout PnL went from 6,674 to 12,312. The v0.4 figures were −347.6 [−516.3, −194.7], 17/20.)
+(Re-measured in v0.7 after the out-of-sample fixes: rolling AS horizon, aggressiveness-only band, stale-inventory exemption (`docs/OOS_AUDIT.md`). The informed-vs-uninformed shedding margin is 50/39%. The total-volume and PnL row below is from v0.5. Earlier: re-measured in v0.5, with the risk gate in front of both arms and the adapter's orphan-order fix (§3.7). The fix mostly helped the *baseline*: its markout PnL went from 6,674 to 12,312. The v0.4 figures were −347.6 [−516.3, −194.7], 17/20.)
 
 Anti-gaming checks in the test: the defended arm keeps ≥50% of the baseline volume, earns no less markout PnL, and sheds informed flow *faster* than uninformed flow (the Glosten–Milgrom mechanism, not withdrawal).
 
@@ -322,7 +326,7 @@ Anti-gaming checks in the test: the defended arm keeps ≥50% of the baseline vo
 
 **Worst-case ledger (`ExposureLedger`).** A venue modify sets *absolute* leaves, so an order with unacknowledged modifies can fill up to the *sum* of its unacked versions, each at its own price. The ledger keeps every version: fills hit the oldest, a modify ack pops it, and a reject resolves the oldest outstanding request (a rejected submit removes the order; a rejected modify drops only that version; `UNKNOWN_ORDER` means gone). Reports arrive FIFO, so this is exact. Cash and equity are integer Money.
 
-**Rules** (first denial wins): kill switch → duplicate/not-open → stale data → order size → price band (`|2px − mark_x2| ≤ 2·band`, exact at half-tick mids) → self-cross (against *every* price an opposite order may rest at, pending ones included) → position (`side·pos + worst(side) + qty ≤ max`) → notional (held position at mid plus every open version at its own price) → rate (submits + modifies per sliding second).
+**Rules** (first denial wins): kill switch → duplicate/not-open → stale data → order size → price band on aggressiveness only (`side·(2px − mark_x2) ≤ 2·band`: no bid far above or ask far below the mid; deep passive quotes are harmless, see `docs/OOS_AUDIT.md` F1) → self-cross (against *every* price an opposite order may rest at, pending ones included) → position (`side·pos + worst(side) + qty ≤ max`) → notional (held position at mid plus every open version at its own price) → rate (submits + modifies per sliding second).
 
 **Kill switch.** Drawdown from peak equity (mark = mid), checked on every fill and book update. It is absorbing, cancels all open orders in the same step, and denies all new risk afterwards. It cannot prevent a gap loss that has already happened; it guarantees no new risk once a breach is observed.
 
@@ -340,6 +344,29 @@ Result: zero breaches. Every rule denied tens of thousands of operations, and th
 **Found while building it: orphan orders (fixed).** A venue reject of a market-maker *modify* (post-only would cross) leaves the order resting, but the adapter forgot it: 12 of 20 default runs had orphan orders, and one was still resting at the end. The ledger counts such orders regardless, and the adapter now cancels on a post-only reject of an order it holds (0 orphans in 20 runs, regression test).
 
 **Interaction with the defense.** In stressed regimes the toxicity overlay can widen a quote beyond the 50-tick band. The gate then pulls that side (seed 7: 538 band denials over ~40 s). This is the intended precedence: risk limits beat strategy intent.
+
+### 3.8 Metrics and benchmarks (implemented)
+
+**PnL decomposition** (`metrics/pnl.py`), with the public mid `m`: spread `s(m_t⁻ − p)q`, adverse selection `s(m_{t+h} − m_t⁻)q`, inventory `s(m_T − m_{t+h})q`, and fees. The terms telescope to `cash + position·m_T`, exactly in integer Money (`mark_x2`, even `cash_scale`). This is I-10, tested with `==` on 200 random fill sequences and checked in every benchmark run. Only public data is used (so it works on replay); ground-truth adverse selection against the latent price stays separate and evaluation-only.
+
+**Performance** (`metrics/performance.py`):
+- Sharpe on 10 s buckets, scaled to 1 h and never annualized. It is n/a below `min_sharpe_buckets`: two buckets once produced a "Sharpe" of −357,766.
+- Max drawdown on the 1 s equity curve.
+- Fill ratio = lots filled / lots posted.
+- Markout curves with censoring (fills whose horizon passes the run end are excluded), split by true counterparty.
+
+**Latency and throughput** (`metrics/collector.py`, the only wall-clock module): an injected `EventProfiler` times every dispatched event, keyed by type and recipient. A run with and without it produces the identical tape digest (tested). Percentiles use nearest rank. Throughput comes from separate unprofiled serial runs.
+
+**Grid** (`mm bench`, `metrics/experiment.py`, `metrics/report.py`):
+- scenarios × arms × seeds from `[bench]`, with arms as overlays in `config/arms/`;
+- the grid runs in parallel processes, and results are byte-identical for any worker count (tested);
+- bootstrap CIs per cell, plus differences paired against the baseline arm on identical seeds;
+- output is CSVs, `results.md`, and dependency-free SVG charts with a validated colour-vision-deficiency-safe palette, light and dark variants, and a tooltip per mark. There is no `var()`, because librsvg and many viewers render CSS variables as black.
+
+**Findings worth defending** (details: `benchmarks/README.md`):
+- The defense beats undefended AS on total PnL in 5 of 6 scenarios, with intervals clear of zero, and lowers max drawdown everywhere there is toxic flow.
+- Naive quoting is ruined by snipers and informed traders but wins under pure uninformed load (`stress`).
+- The calm-market gain is a **queue-position artifact** of the deep background ladder, not adverse-selection protection. It was diagnosed on the tuning seeds and is reported rather than tuned away.
 
 ---
 
@@ -471,9 +498,9 @@ Empty data; single event; one-sided book (no bid); crossed/locked input book; ze
 
 | Measurement | Method | Reported as |
 |-------------|--------|-------------|
-| Decision latency (md → quote) | `perf_counter_ns` around `on_market_data`, kept out of the determinism hash | p50/p90/p99/p99.9, max |
-| Throughput | events/s over full run, 5 repetitions | median ± IQR, hardware stated |
-| Strategy quality | N seeds (config `bench.seeds`, default 30) × {Fixed, AS, GLFT, GLFT+Overlay} × scenarios | mean PnL, Sharpe, max DD, fill ratio, markouts @ each horizon, with 95% bootstrap CIs |
+| Decision latency (md → quote) | Injected `EventProfiler` around every dispatch, keyed by event type and recipient; out of the determinism hash | p50/p90/p99/p99.9 per event type ✅ |
+| Throughput | events/s of unprofiled serial runs (`bench.perf_seeds` per cell) | median [IQR], hardware stated ✅ |
+| Strategy quality | `bench.seeds` = 20 × {naive, AS, AS + defense} × 6 scenarios, 180 s each | mean PnL decomposition, Sharpe, max DD, fill ratio, markout curves, with 95% bootstrap CIs ✅ |
 | Strategy comparison | **Common random numbers**: same seeds across strategies ⇒ paired differences, lower variance | paired bootstrap CI on ΔPnL and ΔSharpe |
 | Toxicity detector | vs ground-truth labels in synthetic mode | precision, recall, F1 at chosen threshold; reliability (calibration) table by score decile |
 | Robustness | sweep latency and informed-fraction | PnL surface table |
@@ -568,6 +595,8 @@ If you download any of these, put them under `YUBI/data/raw/` (git-ignored) and 
 | 2b ✅ | event-driven exchange simulator, latency, regime-switching jump GBM, noise/informed/momentum/sniper + background maker, sample data | 425 tests; determinism and per-operation invariants; 8/8 mutants caught |
 | 2c | canonical CSV + LOBSTER replay sources, validator, replay venue | property tests for I-13 |
 | 4a ✅ | QuotingStrategy contract, naive quoter, Avellaneda–Stoikov, EWMA volatility | 475 tests; 10/10 mutants caught |
+| 7a ✅ | Overfitting/hardcoding audit; 6 out-of-sample regimes + 10× stress; 5 failures fixed (`docs/OOS_AUDIT.md`) | 618 tests; 6/6 reverted fixes caught; proof and risk episodes re-validated |
+| 6b ✅ | Metrics (exact PnL decomposition, Sharpe, DD, fill ratio, markouts, latency, throughput), `mm bench` grid, committed results + SVG charts | 590+ tests; grid digest reproducible across worker counts |
 | 5b ✅ | Pre-trade risk gate (worst-case ledger, 7 rules, drawdown kill switch), gate decorator, adapter orphan fix | 569 tests; 2,000-episode invariant suite; 16/16 mutants caught |
 | 5a ✅ | VPIN, OFI, markout tracker, composite toxicity, defense overlay, rounder, MM agent + venue adapter, ground-truth AS evaluator, paired bootstrap | 533 tests; adversarial proof (§3.6); 18/18 unit mutants caught |
 | 3 | ledger, markouts, attribution, invariant monitor | property tests for I-4/I-10 |

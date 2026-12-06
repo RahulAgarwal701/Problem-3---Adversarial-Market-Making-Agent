@@ -77,6 +77,7 @@ def test_strategy_fake() -> None:
         intensity=IntensityParams(2.0, 0.8),
         toxicity=ToxicityScore(0.0, 0.0),
         position=0,
+        inventory_age_ns=0,
         book=None,
     )
     intent = strategy.target(ctx)

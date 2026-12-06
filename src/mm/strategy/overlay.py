@@ -14,6 +14,22 @@ toxicity ``(level l in [0,1], bias b in [-1,1])``:
 * **pull**:   if ``l >= pull_level``: when ``|b| >= pull_side_bias`` pull only the side at risk
   (``b > 0``: the ask, ``b < 0``: the bid), otherwise pull both.
 
+**Stale inventory: its reducing side is exempt** from widening, shrinking and pulling (it still
+gets the skew) once the position has kept its sign for ``exempt_after_ns`` (when long, the ask;
+when short, the bid). The defense exists to avoid fills that *add* adverse exposure; unwinding
+inventory that has gone stale reduces risk. Two measured failures shaped the rule:
+
+* without any exemption (out of sample, persistent one-sided toxic flow) the agent went short,
+  its widened bid was never reached, and it carried the short against the trend: it lost more
+  than the undefended strategy (-148 vs -102 per run);
+* with an *immediate* exemption, inventory flipping around +-2 lots made one side "reducing"
+  after every fill, which switched the defense off: 1,417 fills instead of 35 and a -4,399 run
+  against the sniper (evaluation seed 9).
+
+Age, not size, separates the two: stuck inventory is old, churn is young. The default threshold
+(5 s) is the longest markout horizon, i.e. the point at which our own markouts have shown what
+that inventory is worth; it was not searched.
+
 At ``l = 0`` the overlay is the identity, so a quiet market is quoted exactly as the inner
 strategy would. The overlay preserves the ``QuotingStrategy`` contract: it is pure; it only ever
 removes sides or reduces sizes (so inventory safety is preserved); and widening plus an equal
@@ -45,6 +61,7 @@ class ToxicityOverlay:
         skew_per_bias_ticks: float,
         pull_level: float,
         pull_side_bias: float,
+        exempt_after_ns: int,
     ) -> None:
         if not (math.isfinite(widen_max_mult) and widen_max_mult >= 1.0):
             raise ValueError(f"widen_max_mult must be >= 1, got {widen_max_mult}")
@@ -59,6 +76,9 @@ class ToxicityOverlay:
         self._skew = skew_per_bias_ticks
         self._pull_level = pull_level
         self._pull_side_bias = pull_side_bias
+        if exempt_after_ns < 0:
+            raise ValueError("exempt_after_ns must be >= 0 (0 = never exempt)")
+        self._exempt_after = exempt_after_ns
 
     def _size(self, qty: int, level: float) -> int:
         if qty == 0:
@@ -81,18 +101,35 @@ class ToxicityOverlay:
             half_ask = abs(ask_px - ctx.fair) if ask_px is not None else 0.0
         extra = (self._widen - 1.0) * level
         shift = self._skew * bias * level
-        new_bid = None if bid_px is None else bid_px - extra * half_bid + shift
-        new_ask = None if ask_px is None else ask_px + extra * half_ask + shift
+        stale = self._exempt_after > 0 and ctx.inventory_age_ns >= self._exempt_after
+        bid_reduces = stale and ctx.position < 0
+        ask_reduces = stale and ctx.position > 0
+        bid_extra = 0.0 if bid_reduces else extra
+        ask_extra = 0.0 if ask_reduces else extra
+        new_bid = None if bid_px is None else bid_px - bid_extra * half_bid + shift
+        new_ask = None if ask_px is None else ask_px + ask_extra * half_ask + shift
         keep_bid, keep_ask = bid_px is not None, ask_px is not None
         if level >= self._pull_level:
             if abs(bias) < self._pull_side_bias:
-                keep_bid = keep_ask = False
+                keep_bid, keep_ask = keep_bid and bid_reduces, keep_ask and ask_reduces
             elif bias > 0:
-                keep_ask = False
+                keep_ask = keep_ask and ask_reduces
             else:
-                keep_bid = False
-        bid_qty = self._size(intent.bid_qty, level) if keep_bid else 0
-        ask_qty = self._size(intent.ask_qty, level) if keep_ask else 0
+                keep_bid = keep_bid and bid_reduces
+        bid_qty = (
+            0
+            if not keep_bid
+            else intent.bid_qty
+            if bid_reduces
+            else self._size(intent.bid_qty, level)
+        )
+        ask_qty = (
+            0
+            if not keep_ask
+            else intent.ask_qty
+            if ask_reduces
+            else self._size(intent.ask_qty, level)
+        )
         if bid_qty == 0 and ask_qty == 0:
             return None
         return QuoteIntent(

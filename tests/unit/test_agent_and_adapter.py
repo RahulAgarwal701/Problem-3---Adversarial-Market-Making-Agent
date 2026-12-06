@@ -44,7 +44,7 @@ def top(ts: int, bid: int | None, ask: int | None, qty: int = 20) -> BookTop:
 
 def make_agent(half_spread: float = 1.0) -> MarketMakingAgent:
     return MarketMakingAgent(
-        fair=MicropriceFairValue(imbalance_clip=0.0),
+        fair=MicropriceFairValue(imbalance_clip=0.0, fallback_max_age_ns=0),
         volatility=EwmaVolatility(
             halflife_ns=30 * SEC, floor_ticks_sqrt_s=0.1, sample_interval_ns=SEC
         ),
@@ -62,7 +62,7 @@ def make_agent(half_spread: float = 1.0) -> MarketMakingAgent:
         ),
         markouts=FifoMarkoutTracker(horizons_ns=[SEC]),
         strategy=NaiveSymmetricQuoter(half_spread_ticks=half_spread, qty=2, max_inventory=3),
-        rounder=ConservativeTickRounder(post_only=True),
+        rounder=ConservativeTickRounder(post_only=True, band_ticks=None),
     )
 
 
@@ -239,3 +239,24 @@ def test_quote_rate_limit_caps_adding_operations() -> None:
     assert mm.ops_in_last_second == 10
     later = mm.on_market_data(Nanos(2 * SEC), update(2 * SEC, [(80, 9)], [(120, 9)]))
     assert len(later) <= 2  # the window has rolled: re-quoting resumes
+
+
+def test_agent_tracks_how_long_the_position_kept_its_sign() -> None:
+    agent = make_agent()
+    seen: list[int] = []
+
+    class Spy:
+        def target(self, ctx: object) -> None:
+            seen.append(ctx.inventory_age_ns)  # type: ignore[attr-defined]
+
+    agent._strategy = Spy()
+    agent.on_market_data(top(0, 99, 101), Nanos(0))
+    agent.on_fill(fill(10, Side.BID, 99, 1), Nanos(10))  # long since t=10
+    agent.on_market_data(top(50, 99, 101), Nanos(50))
+    agent.on_fill(fill(60, Side.BID, 99, 1), Nanos(60))  # same sign: age keeps running
+    agent.on_market_data(top(80, 99, 101), Nanos(80))
+    agent.on_fill(fill(90, Side.ASK, 101, 3), Nanos(90))  # flips short at t=90
+    agent.on_market_data(top(100, 99, 101), Nanos(100))
+    agent.on_fill(fill(110, Side.BID, 99, 1), Nanos(110))  # flat
+    agent.on_market_data(top(120, 99, 101), Nanos(120))
+    assert seen == [0, 40, 70, 10, 0]

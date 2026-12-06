@@ -31,6 +31,7 @@ class BackgroundMaker:
         level_step_ticks: int,
         qty_per_level: int,
         requote_threshold_ticks: float,
+        withdraw_after_ns: int,
     ) -> None:
         if min(half_spread_ticks, levels, level_step_ticks, qty_per_level) < 1:
             raise ValueError("spread, levels, step and qty must all be >= 1")
@@ -40,6 +41,10 @@ class BackgroundMaker:
         self._step = level_step_ticks
         self._qty = qty_per_level
         self._threshold = requote_threshold_ticks
+        if withdraw_after_ns < 0:
+            raise ValueError("withdraw_after_ns must be >= 0 (0 = never)")
+        self._withdraw_after = withdraw_after_ns
+        self._withdrawn = False
         self._center: float | None = None
         self._slots: dict[tuple[Side, int], tuple[OrderId, int]] = {}  # slot -> (id, px)
         self._live: dict[OrderId, int] = {}  # sent and not known to be finished -> leaves
@@ -68,6 +73,14 @@ class BackgroundMaker:
         return quotes
 
     def on_latent(self, now: Nanos, price: float) -> Sequence[Action]:
+        if self._withdrawn:
+            return ()
+        if self._withdraw_after and now >= self._withdraw_after:
+            # Liquidity withdrawal (out-of-sample stress): cancel everything, never return.
+            self._withdrawn = True
+            cancels: list[Action] = [Cancel(order_id) for order_id, _ in self._slots.values()]
+            self._slots.clear()
+            return cancels
         if self._center is not None and abs(price - self._center) < self._threshold:
             return ()
         rising = self._center is None or price > self._center

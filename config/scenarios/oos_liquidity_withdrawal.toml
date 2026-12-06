@@ -1,0 +1,4 @@
+# OUT-OF-SAMPLE. The background liquidity provider cancels everything and leaves at t = 30 s;
+# afterwards the only resting liquidity is ours. Informed and momentum traders keep trading.
+[liquidity]
+withdraw_after_s = 30.0

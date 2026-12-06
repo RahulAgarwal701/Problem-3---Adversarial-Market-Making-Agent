@@ -4,6 +4,7 @@ scheduling, latency, the latent-price oracle, the exchange, observers, and repla
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
@@ -189,6 +190,13 @@ class Exchange(Protocol):
 
 
 # ---------------------------------------------------------------- observation / top level
+
+
+class EventProfiler(Protocol):
+    """Optional performance probe around each dispatched event (wall-clock lives in the
+    implementation, ``metrics.collector``; the loop itself never reads a clock)."""
+
+    def measure(self, kind: str) -> AbstractContextManager[None]: ...
 
 
 class SimulationObserver(Protocol):

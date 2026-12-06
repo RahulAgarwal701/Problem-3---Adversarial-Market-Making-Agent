@@ -1,0 +1,6 @@
+# Avellaneda-Stoikov quotes with the toxicity defense (widen / skew / shrink / pull).
+[strategy]
+kind = "avellaneda_stoikov"
+
+[defense]
+enabled = true

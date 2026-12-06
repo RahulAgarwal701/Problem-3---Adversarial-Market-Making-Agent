@@ -17,7 +17,9 @@ from tests.support.contexts import make_ctx
 MAX_INV = 10
 
 
-def overlay(inner: QuotingStrategy | None = None, **kw: float) -> ToxicityOverlay:
+def overlay(
+    inner: QuotingStrategy | None = None, *, exempt_after_ns: int = 1_000, **kw: float
+) -> ToxicityOverlay:
     params = dict(
         widen_max_mult=3.0,
         size_shrink_max=0.5,
@@ -27,7 +29,7 @@ def overlay(inner: QuotingStrategy | None = None, **kw: float) -> ToxicityOverla
     )
     params.update(kw)
     base = inner or NaiveSymmetricQuoter(half_spread_ticks=1.0, qty=4, max_inventory=MAX_INV)
-    return ToxicityOverlay(base, **params)
+    return ToxicityOverlay(base, exempt_after_ns=exempt_after_ns, **params)
 
 
 def quote(strategy: QuotingStrategy, **ctx: float) -> QuoteIntent:
@@ -65,12 +67,42 @@ def test_pulls_side_at_risk_or_both() -> None:
     assert overlay().target(make_ctx(level=0.9, bias=0.1)) is None  # unclear direction: pull all
 
 
-def test_one_sided_intent_moves_outward() -> None:
-    """At the long limit the inner strategy quotes only an ask, even below fair; widening must
-    push it further from the market, never towards it."""
-    intent = quote(overlay(skew_per_bias_ticks=0.0), position=MAX_INV, level=0.5)
-    assert intent.bid_qty == 0
-    assert intent.ask_px == pytest.approx(101.0 + 1.0 * 1.0)  # +(W-1) l |ask - fair|
+def test_inventory_reducing_side_keeps_its_price_and_size() -> None:
+    """Long 3: the ask reduces inventory, so only the bid is widened and shrunk."""
+    long = quote(overlay(skew_per_bias_ticks=0.0), position=3, level=0.5, inventory_age=1_000)
+    assert long.bid_px == pytest.approx(98.0)  # widened: 99 - (3 - 1) * 0.5 * 1
+    assert long.ask_px == pytest.approx(101.0)  # untouched
+    assert (long.bid_qty, long.ask_qty) == (3, 4)
+    short = quote(overlay(skew_per_bias_ticks=0.0), position=-3, level=0.5, inventory_age=5_000)
+    assert short.bid_px == pytest.approx(99.0)
+    assert short.ask_px == pytest.approx(102.0)
+    flat = quote(overlay(skew_per_bias_ticks=0.0), position=0, level=0.5)
+    assert (flat.bid_px, flat.ask_px) == (98.0, 102.0)  # no reducing side when flat
+
+
+def test_young_inventory_gets_the_full_defense() -> None:
+    """Regression (evaluation seed 9, sniper): an immediate exemption let inventory flipping
+    around +-2 lots switch the defense off after every fill (1,417 fills, -4,399)."""
+    young = quote(overlay(skew_per_bias_ticks=0.0), position=3, level=0.5, inventory_age=999)
+    assert (young.bid_px, young.ask_px) == (98.0, 102.0)  # both sides widened
+    assert overlay().target(make_ctx(position=-2, level=0.9, bias=0.1, inventory_age=10)) is None
+    never = overlay(exempt_after_ns=0, skew_per_bias_ticks=0.0)
+    assert quote(never, position=3, level=0.5, inventory_age=10**12).ask_px == 102.0
+    with pytest.raises(ValueError, match="exempt_after_ns"):
+        overlay(exempt_after_ns=-1)
+
+
+def test_inventory_reducing_side_is_never_pulled_but_still_skewed() -> None:
+    """Regression (out-of-sample, one-sided toxic flow): a short agent whose bid was widened out
+    of reach carried the short against the trend."""
+    assert quote(overlay(), position=-2, level=0.9, bias=0.1, inventory_age=1_000).bid_qty > 0
+    short = quote(
+        overlay(widen_max_mult=1.0), position=-2, level=0.9, bias=-0.7, inventory_age=1_000
+    )
+    assert short.bid_qty == 4  # the side at risk, but it reduces the short: kept at full size
+    assert short.bid_px == pytest.approx(99.0 - 2.0 * 0.7 * 0.9)  # skew still applies
+    assert short.ask_qty == 2  # not at risk: shrunk only
+    assert short.ask_px == pytest.approx(99.74)
 
 
 def test_overlay_validation() -> None:
@@ -94,7 +126,7 @@ def intent(bid: float | None, ask: float | None, qty: int = 2) -> QuoteIntent:
 
 
 def test_rounds_away_from_the_market() -> None:
-    rounder: TickRounder = ConservativeTickRounder(post_only=False)
+    rounder: TickRounder = ConservativeTickRounder(post_only=False, band_ticks=None)
     q = rounder.to_quote(intent(99.9, 100.1), None)
     assert q is not None
     assert q.bid is not None
@@ -106,7 +138,7 @@ def test_rounds_away_from_the_market() -> None:
 
 
 def test_post_only_clamps_against_the_book() -> None:
-    rounder = ConservativeTickRounder(post_only=True)
+    rounder = ConservativeTickRounder(post_only=True, band_ticks=None)
     book = BookTop(Nanos(0), lv(100), lv(102))
     q = rounder.to_quote(intent(103.4, 104.0), book)  # bid would cross the ask
     assert q is not None
@@ -121,7 +153,7 @@ def test_post_only_clamps_against_the_book() -> None:
 
 
 def test_drops_sides_below_one_tick_and_empty_intents() -> None:
-    rounder = ConservativeTickRounder(post_only=False)
+    rounder = ConservativeTickRounder(post_only=False, band_ticks=None)
     q = rounder.to_quote(intent(0.4, 3.0), None)
     assert q is not None
     assert (q.bid, q.ask) == (None, lv(3, 2))
@@ -135,3 +167,34 @@ def test_overlay_inside_contract_suite_is_well_formed() -> None:
     assert out.bid_px is not None
     assert out.ask_px is not None
     assert out.bid_px < out.ask_px
+
+
+def test_rounder_caps_aggressiveness_at_the_band_and_leaves_passive_quotes() -> None:
+    """Out-of-sample regression: the band bounds only how far a quote goes *through* the mid."""
+    rounder = ConservativeTickRounder(post_only=False, band_ticks=3)
+    book = BookTop(
+        Nanos(0), PriceLevel(Tick(100), Qty(5)), PriceLevel(Tick(102), Qty(5))
+    )  # mid 101
+    aggressive = rounder.to_quote(
+        QuoteIntent(bid_px=110.0, ask_px=111.0, bid_qty=Qty(1), ask_qty=Qty(1)), book
+    )
+    assert aggressive is not None
+    assert aggressive.bid is not None
+    assert aggressive.bid.px == 104  # capped at mid + 3, i.e. moved *away* from the market
+    assert aggressive.ask is not None
+    assert aggressive.ask.px == 111
+    wide = rounder.to_quote(
+        QuoteIntent(bid_px=40.0, ask_px=160.0, bid_qty=Qty(1), ask_qty=Qty(1)), book
+    )
+    assert wide is not None
+    assert wide.bid is not None
+    assert wide.ask is not None
+    assert (wide.bid.px, wide.ask.px) == (40, 160)  # deep passive quotes are kept
+    dump = rounder.to_quote(
+        QuoteIntent(bid_px=None, ask_px=90.0, bid_qty=Qty(0), ask_qty=Qty(2)), book
+    )
+    assert dump is not None
+    assert dump.ask is not None
+    assert dump.ask.px == 98  # an urgent sell is capped at mid - 3, never dropped
+    with pytest.raises(ValueError, match="band"):
+        ConservativeTickRounder(post_only=False, band_ticks=0)

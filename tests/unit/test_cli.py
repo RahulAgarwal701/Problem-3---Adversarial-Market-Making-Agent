@@ -15,6 +15,7 @@ from mm import __version__
 from mm.cli import (
     DATA_MANIFEST_NAME,
     EXIT_CONFIG_ERROR,
+    EXIT_DIGEST_MISMATCH,
     EXIT_NOT_IMPLEMENTED,
     EXIT_OK,
     MANIFEST_NAME,
@@ -61,11 +62,6 @@ def test_run_writes_deterministic_manifest(tmp_path: Path) -> None:
     assert manifest["strategy"] == "avellaneda_stoikov"
 
 
-def test_bench_reports_not_implemented(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["bench", "--config", str(DEFAULT_CONFIG)]) == EXIT_NOT_IMPLEMENTED
-    assert "Phase 7" in capsys.readouterr().err
-
-
 def test_module_entry_point_runs() -> None:
     env = {
         **os.environ,
@@ -106,3 +102,33 @@ def test_unimplemented_scenario_exits_cleanly(capsys: pytest.CaptureFixture[str]
         EXIT_NOT_IMPLEMENTED
     )
     assert "Phase 5" in capsys.readouterr().err
+
+
+def test_report_reproduces_the_committed_sample_digest(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = DEFAULT_CONFIG.parent.parent
+    manifest = root / "data" / "sample" / "manifest.json"
+    base = ["report", "--config", str(DEFAULT_CONFIG)]
+    sample = ["--scenario", str(root / "config" / "scenarios" / "sample_data.toml")]
+    headline = [
+        "--headline",
+        str(root / "benchmarks" / "results" / "summary.csv"),
+        "--headline-arm",
+        "as_defended",
+    ]
+    assert main([*base, *sample, "--expect-manifest", str(manifest), *headline]) == EXIT_OK
+    out = capsys.readouterr().out
+    for needle in ("MATCHES", "PnL decomposition", "Committed benchmark"):
+        assert needle in out, needle
+    # A different run cannot pass for the sample.
+    assert (
+        main([*base, "--scenario", str(_out_overlay(tmp_path)), "--expect-manifest", str(manifest)])
+        == EXIT_DIGEST_MISMATCH
+    )
+
+
+def test_report_headline_requires_an_arm(capsys: pytest.CaptureFixture[str]) -> None:
+    args = ["report", "--config", str(DEFAULT_CONFIG), "--headline", "x.csv"]
+    assert main(args) == EXIT_CONFIG_ERROR
+    assert "--headline-arm" in capsys.readouterr().err

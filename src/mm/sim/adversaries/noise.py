@@ -16,7 +16,6 @@ from mm.sim.base import Action, MarketUpdate, Submit, Wakeup
 from mm.sim.order_factory import LastBook, OrderFactory, next_poisson_arrival
 
 _TAG = "arrival"
-_BUY_PROBABILITY = 0.5
 
 
 class NoiseTrader:
@@ -26,12 +25,16 @@ class NoiseTrader:
         rng: RandomSource,
         *,
         rate_hz: float,
+        buy_probability: float,
         min_qty: int,
         max_qty: int,
         max_slippage_ticks: int,
     ) -> None:
         if not 0 < min_qty <= max_qty:
             raise ValueError("need 0 < min_qty <= max_qty")
+        if not 0.0 <= buy_probability <= 1.0:
+            raise ValueError("buy_probability must be in [0, 1]")
+        self._buy_probability = buy_probability
         self._orders = orders
         self._rng = rng
         self._rate_hz = rate_hz
@@ -54,7 +57,7 @@ class NoiseTrader:
 
     def on_wakeup(self, now: Nanos, tag: str) -> Sequence[Action]:
         del tag
-        side = Side.BID if self._rng.random() < _BUY_PROBABILITY else Side.ASK
+        side = Side.BID if self._rng.random() < self._buy_probability else Side.ASK
         qty = self._rng.randint(self._min_qty, self._max_qty)
         actions: list[Action] = []
         contra = self._view.contra(side)

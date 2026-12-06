@@ -37,13 +37,13 @@ def trade(qty: int, side: Side, ts: int = 0) -> Trade:
     [(0.0, 100.0), (1.0, 100.0 + 2 * 0.5), (0.25, 100.0 + 2 * 0.25)],
 )
 def test_microprice_with_clipped_imbalance(clip: float, expected: float) -> None:
-    fair: FairValueModel = MicropriceFairValue(imbalance_clip=clip)
+    fair: FairValueModel = MicropriceFairValue(imbalance_clip=clip, fallback_max_age_ns=0)
     fair.on_book(book(0, (98, 30), (102, 10)))  # imbalance (30-10)/40 = 0.5, half-spread 2
     assert fair.value() == pytest.approx(expected)
 
 
 def test_fair_value_undefined_on_one_sided_book() -> None:
-    fair = MicropriceFairValue(imbalance_clip=0.0)
+    fair = MicropriceFairValue(imbalance_clip=0.0, fallback_max_age_ns=0)
     assert fair.value() is None
     fair.on_book(book(0, (99, 1), (101, 1)))
     fair.on_trade(trade(1, Side.BID))  # trades do not move it
@@ -51,7 +51,7 @@ def test_fair_value_undefined_on_one_sided_book() -> None:
     fair.on_book(book(1, None, (101, 1)))
     assert fair.value() is None
     with pytest.raises(ValueError, match="imbalance_clip"):
-        MicropriceFairValue(imbalance_clip=1.5)
+        MicropriceFairValue(imbalance_clip=1.5, fallback_max_age_ns=0)
 
 
 # ---------------------------------------------------------------- VPIN
@@ -126,3 +126,34 @@ def test_ofi_one_sided_resets_and_regression_raises() -> None:
     assert ofi.direction() == 0.0
     with pytest.raises(ClockRegressionError):
         ofi.on_book(book(1, (99, 1), (101, 5)))
+
+
+def test_fair_value_fallback_bridges_one_sided_books_and_expires() -> None:
+    fair = MicropriceFairValue(imbalance_clip=0.0, fallback_max_age_ns=10)
+    two = BookTop(Nanos(0), PriceLevel(Tick(99), Qty(1)), PriceLevel(Tick(101), Qty(1)))
+    fair.on_book(two)
+    assert fair.value() == 100.0
+    fair.on_book(BookTop(Nanos(5), PriceLevel(Tick(99), Qty(1)), None))  # asks swept
+    assert fair.value() == 100.0  # last two-sided reference, consistent with the bid
+    fair.on_book(BookTop(Nanos(6), PriceLevel(Tick(103), Qty(1)), None))
+    assert fair.value() == 103.0  # never below a visible bid
+    fair.on_book(BookTop(Nanos(7), None, PriceLevel(Tick(98), Qty(1))))
+    assert fair.value() == 98.0  # never above a visible ask
+    fair.on_book(BookTop(Nanos(8), None, None))
+    assert fair.value() == 100.0  # empty book: the reference
+    fair.on_book(BookTop(Nanos(11), None, None))
+    assert fair.value() is None  # older than the max age: stand aside
+
+
+def test_trade_prints_never_set_the_reference() -> None:
+    """Out-of-sample regression (10x flow): sweep prints and our own fills used to move the
+    reference, which produced a self-exciting price spiral."""
+    fair = MicropriceFairValue(imbalance_clip=0.0, fallback_max_age_ns=10**9)
+    fair.on_book(BookTop(Nanos(0), PriceLevel(Tick(99), Qty(1)), PriceLevel(Tick(101), Qty(1))))
+    fair.on_trade(Trade(Nanos(1), Tick(500), Qty(1), Side.BID))
+    fair.on_book(BookTop(Nanos(2), None, None))
+    assert fair.value() == 100.0
+    disabled = MicropriceFairValue(imbalance_clip=0.0, fallback_max_age_ns=0)
+    disabled.on_book(BookTop(Nanos(0), PriceLevel(Tick(99), Qty(1)), PriceLevel(Tick(101), Qty(1))))
+    disabled.on_book(BookTop(Nanos(1), PriceLevel(Tick(99), Qty(1)), None))
+    assert disabled.value() is None

@@ -22,14 +22,16 @@ FACTORIES: dict[str, Callable[[], QuotingStrategy]] = {
     "naive": lambda: NaiveSymmetricQuoter(half_spread_ticks=1.5, qty=QTY, max_inventory=MAX_INV),
     "as": lambda: AvellanedaStoikovQuoter(
         gamma=0.1,
-        horizon_end_ns=60 * SEC,
+        rolling=False,
+        horizon_ns=60 * SEC,
         qty=QTY,
         min_half_spread_ticks=0.5,
         max_inventory=MAX_INV,
     ),
     "as-risk-neutral": lambda: AvellanedaStoikovQuoter(
         gamma=1e-9,
-        horizon_end_ns=60 * SEC,
+        rolling=False,
+        horizon_ns=60 * SEC,
         qty=QTY,
         min_half_spread_ticks=0.0,
         max_inventory=MAX_INV,
@@ -37,7 +39,8 @@ FACTORIES: dict[str, Callable[[], QuotingStrategy]] = {
     "as+defense": lambda: ToxicityOverlay(
         AvellanedaStoikovQuoter(
             gamma=0.1,
-            horizon_end_ns=60 * SEC,
+            rolling=False,
+            horizon_ns=60 * SEC,
             qty=QTY,
             min_half_spread_ticks=0.5,
             max_inventory=MAX_INV,
@@ -47,6 +50,7 @@ FACTORIES: dict[str, Callable[[], QuotingStrategy]] = {
         skew_per_bias_ticks=5.0,
         pull_level=0.8,
         pull_side_bias=0.5,
+        exempt_after_ns=1_000,
     ),
 }
 

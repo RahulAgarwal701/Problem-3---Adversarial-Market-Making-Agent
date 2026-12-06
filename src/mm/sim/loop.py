@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from mm.domain.types import AgentId, LatencyChannel, Nanos, require_int
 from mm.sim.base import (
     Action,
+    EventProfiler,
     EventScheduler,
     Exchange,
     ExecReportDelivery,
@@ -55,8 +56,10 @@ class EventLoopSimulator:
         participants: Sequence[Participant],
         observers: Sequence[SimulationObserver],
         end_ts: Nanos,
+        profiler: EventProfiler | None = None,
     ) -> None:
         require_int("end_ts", end_ts, minimum=0)
+        self._profiler = profiler
         ids = [p.agent_id for p in participants]
         if len(set(ids)) != len(ids):
             raise SimulationError(f"duplicate participant ids: {ids}")
@@ -86,7 +89,11 @@ class EventLoopSimulator:
             if ts > self._end_ts:
                 break
             self._clock.advance_to(ts)
-            self._dispatch(ts, event)
+            if self._profiler is None:
+                self._dispatch(ts, event)
+            else:
+                with self._profiler.measure(_kind(event)):
+                    self._dispatch(ts, event)
             processed += 1
             self._counts[type(event).__name__] += 1
         return SimulationResult(self._clock.now(), processed, dict(sorted(self._counts.items())))
@@ -145,3 +152,12 @@ class EventLoopSimulator:
             else:
                 at = self._latency.arrival(LatencyChannel.ORDER_ENTRY, agent, now)
                 self._scheduler.schedule(at, OrderArrival(agent, action))
+
+
+def _kind(event: SimEvent) -> str:
+    """Profiling key: the event type, plus the recipient for per-agent deliveries."""
+    name = type(event).__name__
+    agent = getattr(event, "agent", None)
+    if agent is None or isinstance(event, OrderArrival):
+        return name
+    return f"{name}:{agent}"

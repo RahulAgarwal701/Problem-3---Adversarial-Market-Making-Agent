@@ -1,0 +1,22 @@
+# OUT-OF-SAMPLE. A persistent uptrend (~2 ticks/s) traded by heavy informed buyers, plus noise flow
+# skewed 80/20 to buys: every fill on our ask is adverse, for minutes.
+[data]
+initial_regime = "trend"
+
+[[data.regimes]]
+name = "trend"
+drift_per_s = 0.0002
+vol_per_sqrt_s = 0.0003
+jump_rate_hz = 0.05
+jump_mean_log = 0.0005
+jump_std_log = 0.0005
+exit_rate_hz = 0.0
+next = {}
+
+[adversaries.noise]
+buy_probability = 0.8
+
+[adversaries.informed]
+enabled = true
+rate_hz = 3.0
+signal_noise_ticks = 0.5

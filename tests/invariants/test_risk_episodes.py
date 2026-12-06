@@ -209,7 +209,8 @@ class WireSpy:
             check(now - ref.last_book_ts <= lim.stale_ns, f"op on stale data at {now}")
         check(ref.mark_x2 is not None, "op before a two-sided book")
         if ref.mark_x2 is not None:
-            check(abs(2 * px - ref.mark_x2) <= 2 * lim.band_ticks, f"px {px} outside band")
+            through = side.sign * (2 * px - ref.mark_x2)
+            check(through <= 2 * lim.band_ticks, f"{side} {px} beyond the aggressiveness band")
         opposite = ref.possible_prices(side.opposite)
         check(all((px - q) * side.sign < 0 for q in opposite), f"{side} {px} self-cross {opposite}")
         worst = side.sign * ref.position + ref.worst(side) + qty

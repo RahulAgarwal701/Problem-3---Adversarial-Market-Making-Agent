@@ -41,6 +41,7 @@ class MarketMakingAgent:
         self._strategy = strategy
         self._rounder = rounder
         self._position = 0
+        self._position_since: int | None = None  # when the position took its current sign
         self._last_score = ToxicityScore(0.0, 0.0)
 
     @property
@@ -74,6 +75,7 @@ class MarketMakingAgent:
             intensity=self._intensity,
             toxicity=self._last_score,
             position=self._position,
+            inventory_age_ns=0 if self._position_since is None else now - self._position_since,
             book=event,
         )
         intent = self._strategy.target(ctx)
@@ -82,7 +84,12 @@ class MarketMakingAgent:
 
     def on_fill(self, fill: Fill, now: Nanos) -> None:
         del now
+        before = self._position
         self._position += fill.side.sign * fill.qty
+        if self._position == 0:
+            self._position_since = None
+        elif before == 0 or (before > 0) != (self._position > 0):
+            self._position_since = fill.ts
         fair = self._fair.value()
         reference = float(fill.px) if fair is None else fair
         self._markouts.on_fill(fill, reference)

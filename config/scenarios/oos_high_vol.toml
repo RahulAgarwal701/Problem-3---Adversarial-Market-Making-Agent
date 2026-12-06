@@ -1,0 +1,14 @@
+# OUT-OF-SAMPLE (never used for tuning). One regime at ~15 ticks/sqrt(s) (7.5x calm, 2.5x volatile)
+# with frequent large jumps.
+[data]
+initial_regime = "storm"
+
+[[data.regimes]]
+name = "storm"
+drift_per_s = 0.0
+vol_per_sqrt_s = 0.0015
+jump_rate_hz = 0.3
+jump_mean_log = 0.0
+jump_std_log = 0.003
+exit_rate_hz = 0.0
+next = {}

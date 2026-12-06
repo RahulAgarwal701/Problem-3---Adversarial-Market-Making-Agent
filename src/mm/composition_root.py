@@ -24,6 +24,24 @@ from mm.config.schema import (
 from mm.domain.protocols import IdGenerator, RngFactory
 from mm.domain.state import IntensityParams
 from mm.domain.types import NANOS_PER_MILLI, NANOS_PER_SECOND, AgentId, FlowLabel, Nanos
+from mm.metrics.adverse_selection import FillCollector, evaluate
+from mm.metrics.collector import Stopwatch
+from mm.metrics.experiment import PerfMeasurement, RunMetrics
+from mm.metrics.performance import (
+    PostedLots,
+    counterparty_lots,
+    equity_curve,
+    fill_ratio,
+    hourly_sharpe,
+    informed,
+    markout_curve,
+    max_abs_position,
+    max_drawdown,
+    not_informed,
+    pnl_changes,
+    sharpe,
+)
+from mm.metrics.pnl import MidPath, decompose
 from mm.risk.gate import RiskManager
 from mm.risk.kill_switch import DrawdownKillSwitch
 from mm.risk.ledger import ExposureLedger
@@ -40,7 +58,7 @@ from mm.sim.adversaries.informed import InformedTrader
 from mm.sim.adversaries.momentum import MomentumTrader
 from mm.sim.adversaries.noise import NoiseTrader
 from mm.sim.adversaries.sniper import QuoteSniper
-from mm.sim.base import Exchange, Participant, SimulationObserver
+from mm.sim.base import EventProfiler, Exchange, Participant, SimulationObserver
 from mm.sim.ids import SequentialIds
 from mm.sim.latency import FifoLatencyModel, LatencyProfile
 from mm.sim.liquidity import BackgroundMaker
@@ -121,6 +139,7 @@ def _participants(
                 level_step_ticks=liq.level_step_ticks,
                 qty_per_level=liq.qty_per_level,
                 requote_threshold_ticks=liq.requote_threshold_ticks,
+                withdraw_after_ns=_seconds_to_ns(liq.withdraw_after_s),
             ),
             liq.latency_ns,
         )
@@ -130,6 +149,7 @@ def _participants(
                 OrderFactory(NOISE, FlowLabel.NOISE, ids),
                 rngs.for_component("agent.noise"),
                 rate_hz=adv.noise.rate_hz,
+                buy_probability=adv.noise.buy_probability,
                 min_qty=adv.noise.min_qty,
                 max_qty=adv.noise.max_qty,
                 max_slippage_ticks=adv.noise.max_slippage_ticks,
@@ -222,6 +242,7 @@ def assemble(
     parts: MarketParts,
     exchange: Exchange,
     observers: Sequence[SimulationObserver],
+    profiler: EventProfiler | None = None,
 ) -> EventLoopSimulator:
     return EventLoopSimulator(
         exchange=exchange,
@@ -231,6 +252,7 @@ def assemble(
         participants=parts.participants,
         observers=observers,
         end_ts=Nanos(_seconds_to_ns(config.run.duration_s)),
+        profiler=profiler,
     )
 
 
@@ -256,7 +278,8 @@ def build_strategy(config: AppConfig) -> QuotingStrategy:
     if isinstance(strategy, AvellanedaStoikovConfig):
         return AvellanedaStoikovQuoter(
             gamma=strategy.gamma,
-            horizon_end_ns=_seconds_to_ns(strategy.horizon_s),
+            horizon_ns=_seconds_to_ns(strategy.horizon_s),
+            rolling=strategy.horizon_mode == "rolling",
             qty=strategy.qty,
             min_half_spread_ticks=strategy.min_half_spread_ticks,
             max_inventory=limit,
@@ -286,6 +309,7 @@ def build_defended_strategy(config: AppConfig) -> QuotingStrategy:
         skew_per_bias_ticks=defense.skew_per_bias_ticks,
         pull_level=defense.pull_level,
         pull_side_bias=defense.pull_side_bias,
+        exempt_after_ns=defense.exempt_reducing_after_ms * NANOS_PER_MILLI,
     )
 
 
@@ -308,7 +332,10 @@ def build_toxicity(config: AppConfig) -> CompositeToxicity:
 def build_agent(config: AppConfig) -> MarketMakingAgent:
     sig = config.signals
     return MarketMakingAgent(
-        fair=MicropriceFairValue(imbalance_clip=sig.fair_value.imbalance_clip),
+        fair=MicropriceFairValue(
+            imbalance_clip=sig.fair_value.imbalance_clip,
+            fallback_max_age_ns=sig.fair_value.fallback_max_age_ms * NANOS_PER_MILLI,
+        ),
         volatility=build_volatility(config),
         intensity=IntensityParams(a=sig.intensity.prior_a, k=sig.intensity.prior_k),
         toxicity=build_toxicity(config),
@@ -316,7 +343,9 @@ def build_agent(config: AppConfig) -> MarketMakingAgent:
             horizons_ns=[h * NANOS_PER_MILLI for h in sig.markout.horizons_ms]
         ),
         strategy=build_defended_strategy(config),
-        rounder=ConservativeTickRounder(post_only=config.risk.post_only),
+        rounder=ConservativeTickRounder(
+            post_only=config.risk.post_only, band_ticks=config.risk.price_band_ticks
+        ),
     )
 
 
@@ -344,3 +373,84 @@ def build_risk(config: AppConfig) -> RiskManager:
         ],
         DrawdownKillSwitch(max_drawdown_money=risk.max_drawdown_money),
     )
+
+
+def measure_run(
+    config: AppConfig,
+    *,
+    scenario: str,
+    arm: str,
+    profiler: EventProfiler | None,
+    observers: Sequence[SimulationObserver] = (),
+) -> tuple[RunMetrics, PerfMeasurement]:
+    """Run one simulation with every metric observer attached (one benchmark grid cell).
+
+    Money values are reported in tick*lots. With a ``profiler`` every dispatched event is timed
+    into it (the caller pools samples across runs); without one the wall time measures
+    throughput, which profiling overhead would bias.
+    """
+    bench = config.bench
+    cash_scale = config.instrument.cash_scale
+    end_ts = _seconds_to_ns(config.run.duration_s)
+    horizon_ns = bench.decomposition_horizon_ms * NANOS_PER_MILLI
+    parts = build_market(config)
+    fills = FillCollector(MARKET_MAKER)
+    mids = MidPath()
+    posted = PostedLots(MARKET_MAKER)
+    exchange = SimulatedExchange(parts.engine, depth_levels=config.book.market_data_depth)
+    simulation = assemble(config, parts, exchange, [fills, mids, posted, *observers], profiler)
+    watch = Stopwatch()
+    with watch.running():
+        result = simulation.run()
+
+    records = fills.fills
+    pnl = decompose(records, mids, horizon_ns=horizon_ns, end_ts=end_ts, cash_scale=cash_scale)
+    step_ns = config.metrics.snapshot_ms * NANOS_PER_MILLI
+    bucket_ns = _seconds_to_ns(config.metrics.sharpe_bucket_s)
+    curve_kw = {"step_ns": step_ns, "end_ts": end_ts, "cash_scale": cash_scale}
+    equity = equity_curve(records, mids, **curve_kw)
+    buckets = equity_curve(records, mids, step_ns=bucket_ns, end_ts=end_ts, cash_scale=cash_scale)
+    per_bucket = sharpe(pnl_changes(buckets), min_samples=config.metrics.min_sharpe_buckets)
+    truth = evaluate(records, parts.path, horizon_ns)
+    lots = sum(f.qty for f in records)
+    informed_lots = counterparty_lots(records).get(FlowLabel.INFORMED, 0)
+    gate = next((p for p in parts.participants if isinstance(p, RiskGatedParticipant)), None)
+    risk = gate.risk if gate is not None else None
+    denials = sum(risk.denials.values()) if isinstance(risk, RiskManager) else 0
+    minutes = config.run.duration_s / 60.0
+    ticks = pnl.ticks_lots
+    metrics: dict[str, float | None] = {
+        "total_pnl": ticks(pnl.total),
+        "spread_capture": ticks(pnl.spread_capture),
+        "adverse_selection": ticks(pnl.adverse_selection),
+        "inventory_pnl": ticks(pnl.inventory),
+        "fees": ticks(pnl.fees),
+        "sharpe_hourly": hourly_sharpe(per_bucket, config.metrics.sharpe_bucket_s),
+        "max_drawdown": ticks(max_drawdown(equity)),
+        "fill_ratio": fill_ratio(lots, posted.lots),
+        "fills_per_min": len(records) / minutes,
+        "lots": float(lots),
+        "max_abs_position": float(max_abs_position(records)),
+        "as_vs_informed_true": -truth.against(FlowLabel.INFORMED).adverse_selection,
+        "informed_lot_share": informed_lots / lots if lots else None,
+        "risk_denials": float(denials),
+        "kill_switch": 1.0 if risk is not None and risk.tripped else 0.0,
+    }
+    horizons = [h * NANOS_PER_MILLI for h in bench.markout_horizons_ms]
+    curves = {
+        "all": _ms_keys(markout_curve(records, mids, horizons, end_ts=end_ts)),
+        "informed": _ms_keys(markout_curve(records, mids, horizons, end_ts=end_ts, keep=informed)),
+        "uninformed": _ms_keys(
+            markout_curve(records, mids, horizons, end_ts=end_ts, keep=not_informed)
+        ),
+    }
+    seed = config.run.seed
+    run = RunMetrics(scenario, arm, seed, metrics, curves)
+    perf = PerfMeasurement(
+        scenario, arm, seed, result.events_processed, watch.elapsed_ns, profiler is not None
+    )
+    return run, perf
+
+
+def _ms_keys(curve: dict[int, float | None]) -> dict[int, float | None]:
+    return {h // NANOS_PER_MILLI: v for h, v in curve.items()}

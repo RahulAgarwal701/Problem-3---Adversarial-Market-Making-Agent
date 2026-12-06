@@ -131,11 +131,15 @@ class LiquidityConfig(_Model):
     level_step_ticks: PosInt
     qty_per_level: PosInt
     requote_threshold_ticks: PosFloat
+    withdraw_after_s: NonNegFloat
+    """0 = never; otherwise the maker cancels everything at this time and leaves (stress test)."""
 
 
 class NoiseTraderConfig(_Model):
     enabled: bool
     rate_hz: PosFloat
+    buy_probability: UnitInterval
+    """0.5 = balanced; anything else is one-sided *uninformed* pressure (out-of-sample tests)."""
     min_qty: PosInt
     max_qty: PosInt
     max_slippage_ticks: NonNegInt
@@ -232,6 +236,8 @@ class FairValueConfig(_Model):
     (0 = plain mid, 1 = raw microprice)."""
 
     imbalance_clip: UnitInterval
+    fallback_max_age_ms: NonNegInt
+    """One-sided/empty book: reuse the last reference this long (0 = pull immediately)."""
 
 
 class VolatilityConfig(_Model):
@@ -300,6 +306,8 @@ class AvellanedaStoikovConfig(_Model):
     kind: Literal["avellaneda_stoikov"]
     gamma: PosFloat
     horizon_s: PosFloat
+    horizon_mode: Literal["rolling", "session"]
+    """rolling: tau = horizon_s always; session: tau = horizon_s - t (textbook, finite session)."""
     qty: PosInt
     min_half_spread_ticks: PosFloat
 
@@ -328,6 +336,9 @@ class DefenseConfig(_Model):
     skew_per_bias_ticks: NonNegFloat
     pull_level: UnitInterval
     pull_side_bias: UnitInterval
+    exempt_reducing_after_ms: NonNegInt
+    """Position held this long with one sign: its reducing side is not widened/shrunk/pulled
+    (0 = never). docs/OOS_AUDIT.md F3."""
 
 
 class MarketMakerConfig(_Model):
@@ -359,12 +370,42 @@ class RiskConfig(_Model):
 class MetricsConfig(_Model):
     snapshot_ms: PosInt
     sharpe_bucket_s: PosFloat
+    min_sharpe_buckets: Annotated[int, Field(ge=2)]
+    """Fewer buckets than this and Sharpe is reported as undefined (a 2-point std is noise)."""
 
 
 class BenchConfig(_Model):
+    """Benchmark grid: scenarios x arms x seeds (``mm bench``, metrics.experiment)."""
+
     seeds: PosInt
-    bootstrap_samples: PosInt
+    first_seed: NonNegInt
+    duration_s: PosFloat
+    scenarios: Annotated[list[NonEmptyStr], Field(min_length=1)]
+    """Overlay names under ``scenarios/`` next to the base config; "default" = no overlay."""
+    arms: Annotated[list[NonEmptyStr], Field(min_length=1, max_length=4)]
+    """Overlay names under ``arms/``; at most four (validated categorical colour slots)."""
+    baseline_arm: NonEmptyStr
+    markout_horizons_ms: Annotated[list[NonNegInt], Field(min_length=1)]
+    decomposition_horizon_ms: PosInt
+    perf_seeds: PosInt
+    workers: NonNegInt
+    """Parallel processes for the metrics grid; 0 = one per CPU. Results do not depend on it."""
+    bootstrap_samples: Annotated[int, Field(ge=100)]
     ci_level: Annotated[float, Field(gt=0, lt=1)]
+    out_dir: NonEmptyStr
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.baseline_arm not in self.arms:
+            raise ValueError("baseline_arm must be one of arms")
+        for name, values in (("scenarios", self.scenarios), ("arms", self.arms)):
+            if len(set(values)) != len(values):
+                raise ValueError(f"{name} must be unique")
+        if self.markout_horizons_ms != sorted(set(self.markout_horizons_ms)):
+            raise ValueError("markout_horizons_ms must be strictly increasing")
+        if self.seeds < 2:  # noqa: PLR2004 - a confidence interval needs two seeds
+            raise ValueError("seeds must be >= 2 for confidence intervals")
+        return self
 
 
 # ---------------------------------------------------------------- root

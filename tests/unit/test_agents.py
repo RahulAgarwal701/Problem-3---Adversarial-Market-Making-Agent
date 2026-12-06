@@ -89,7 +89,13 @@ def test_order_factory_stamps_identity_and_floors_price() -> None:
 
 def test_noise_trader_needs_a_book_but_always_reschedules() -> None:
     trader = NoiseTrader(
-        factory(), SeededRandom("n"), rate_hz=5.0, min_qty=1, max_qty=3, max_slippage_ticks=2
+        factory(),
+        SeededRandom("n"),
+        rate_hz=5.0,
+        buy_probability=0.5,
+        min_qty=1,
+        max_qty=3,
+        max_slippage_ticks=2,
     )
     start = trader.on_start(Nanos(0))
     assert len(wakeups(list(start))) == 1
@@ -103,6 +109,7 @@ def test_noise_trader_prices_through_the_touch() -> None:
         factory(),
         ScriptedRandom([0.1, 0.5, 0.2]),
         rate_hz=5.0,
+        buy_probability=0.5,
         min_qty=1,
         max_qty=3,
         max_slippage_ticks=2,
@@ -115,10 +122,41 @@ def test_noise_trader_prices_through_the_touch() -> None:
     assert 1 <= submit.order.qty <= 3
 
 
+def test_noise_trader_one_sided_pressure() -> None:
+    trader = NoiseTrader(
+        factory(),
+        ScriptedRandom([0.7, 0.5]),
+        rate_hz=5.0,
+        buy_probability=0.8,
+        min_qty=1,
+        max_qty=1,
+        max_slippage_ticks=0,
+    )
+    trader.on_market_data(Nanos(0), update(99, 101))
+    (submit,) = submits(trader.on_wakeup(Nanos(10), "arrival"))
+    assert submit.order.side is Side.BID  # 0.7 < 0.8: buys with probability 0.8
+
+
 def test_noise_trader_validates_sizes() -> None:
+    with pytest.raises(ValueError, match="buy_probability"):
+        NoiseTrader(
+            factory(),
+            SeededRandom("n"),
+            rate_hz=5.0,
+            buy_probability=1.5,
+            min_qty=1,
+            max_qty=1,
+            max_slippage_ticks=0,
+        )
     with pytest.raises(ValueError, match="min_qty"):
         NoiseTrader(
-            factory(), SeededRandom("n"), rate_hz=5.0, min_qty=3, max_qty=1, max_slippage_ticks=0
+            factory(),
+            SeededRandom("n"),
+            rate_hz=5.0,
+            buy_probability=0.5,
+            min_qty=3,
+            max_qty=1,
+            max_slippage_ticks=0,
         )
 
 
@@ -266,6 +304,7 @@ def maker() -> BackgroundMaker:
         level_step_ticks=1,
         qty_per_level=20,
         requote_threshold_ticks=1.0,
+        withdraw_after_ns=0,
     )
 
 
@@ -341,4 +380,33 @@ def test_maker_validation() -> None:
             level_step_ticks=1,
             qty_per_level=1,
             requote_threshold_ticks=1.0,
+            withdraw_after_ns=0,
+        )
+
+
+def test_background_maker_withdraws_once_and_for_good() -> None:
+    maker = BackgroundMaker(
+        factory("liq", FlowLabel.EXOGENOUS),
+        half_spread_ticks=2,
+        levels=2,
+        level_step_ticks=1,
+        qty_per_level=5,
+        requote_threshold_ticks=1.0,
+        withdraw_after_ns=100,
+    )
+    posted = maker.on_latent(Nanos(10), 1000.0)
+    assert len([a for a in posted if isinstance(a, Submit)]) == 4
+    gone = maker.on_latent(Nanos(100), 1005.0)
+    assert len(gone) == 4
+    assert all(isinstance(a, Cancel) for a in gone)
+    assert maker.on_latent(Nanos(200), 990.0) == ()
+    with pytest.raises(ValueError, match="withdraw"):
+        BackgroundMaker(
+            factory(),
+            half_spread_ticks=1,
+            levels=1,
+            level_step_ticks=1,
+            qty_per_level=1,
+            requote_threshold_ticks=1.0,
+            withdraw_after_ns=-1,
         )

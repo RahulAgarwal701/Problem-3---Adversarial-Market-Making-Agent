@@ -15,6 +15,7 @@ def make_ctx(
     now: int = 0,
     level: float = 0.0,
     bias: float = 0.0,
+    inventory_age: int = 0,
 ) -> QuoteContext:
     return QuoteContext(
         now=Nanos(now),
@@ -23,5 +24,6 @@ def make_ctx(
         intensity=IntensityParams(a=1.0, k=k),
         toxicity=ToxicityScore(level, bias),
         position=position,
+        inventory_age_ns=inventory_age,
         book=None,
     )

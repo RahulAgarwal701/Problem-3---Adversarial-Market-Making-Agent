@@ -1,0 +1,13 @@
+# OUT-OF-SAMPLE load test: 10x every order-flow rate of the default market, volatile regime.
+[data]
+initial_regime = "volatile"
+
+[adversaries.noise]
+rate_hz = 50.0
+
+[adversaries.informed]
+rate_hz = 5.0
+
+[adversaries.momentum]
+rate_hz = 10.0
+cooldown_s = 0.5

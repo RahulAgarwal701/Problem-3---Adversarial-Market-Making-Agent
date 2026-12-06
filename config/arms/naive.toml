@@ -1,0 +1,8 @@
+# Baseline quoter: fixed symmetric spread around the mid, no inventory skew, no toxicity defense.
+[strategy]
+kind = "naive"
+half_spread_ticks = 2
+qty = 2
+
+[defense]
+enabled = false

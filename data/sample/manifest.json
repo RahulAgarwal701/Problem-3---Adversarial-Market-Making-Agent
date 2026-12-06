@@ -1,25 +1,25 @@
 {
-  "config_hash": "99b076dad8d5772ce8b18a267184ac2fb72bd0d583e28227f2758cf33d9047bd",
-  "digest": "a60a661f1c5bb73468c3c4a5a1e0dcd2597bec936ffcddf1a9d50ebc47e0f8d1",
+  "config_hash": "ca8e56f1492e850246e4a55a9e2e2a80129e012b92171cd552808552fec35cce",
+  "digest": "854d41f559c75337b20b48ed54a42f721b3a463a66403046342c7589cbadc9f7",
   "duration_s": 60.0,
   "event_counts": {
-    "ExecReportDelivery": 3657,
+    "ExecReportDelivery": 3686,
     "LatentDelivery": 12000,
-    "MarketDataDelivery": 5475,
-    "OrderArrival": 2023,
+    "MarketDataDelivery": 5325,
+    "OrderArrival": 2032,
     "PriceStep": 6001,
     "WakeupDue": 412
   },
-  "events_processed": 29568,
+  "events_processed": 29456,
   "files_sha256": {
     "latent_path.csv": "32c6952a21f678611b96a6c0db3147e67e102afd678b61012da6a200ab737f36",
-    "market_tape.csv": "9178354a4bcfe3470177a0e37cdaca358218ea348645628baa402a4e4d731227",
-    "trades_labeled.csv": "fbb660cceabf2683e5282732dfe0e8ca855b2d0180bf876e8c0d93d39fddeadb"
+    "market_tape.csv": "0bfef81f78d7c6c083569d152a870f3e0184fecb8855d083947cb07139bd73ba",
+    "trades_labeled.csv": "06a861299cc2e28b49ecd058fa297623705b40fce3ab51d9e526000669eca50e"
   },
   "rows": {
     "latent_path.csv": 6001,
-    "market_tape.csv": 1461,
-    "trades_labeled.csv": 366
+    "market_tape.csv": 1425,
+    "trades_labeled.csv": 360
   },
   "seed": 20261206,
   "status": "market+market-maker",
